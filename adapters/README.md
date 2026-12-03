@@ -43,6 +43,7 @@ A good adapter:
 - turns its health sensor off when it loses the heat pump, which releases the request;
 - does not tie its entities' availability to its own connection to the broker, but lets its health sensor and readings expire instead, so a reconnect changes nothing and an adapter that is gone still shows;
 - hands control back to the heat pump's own controller when Home Assistant goes quiet, and reports that through its handover sensor;
+- reports a setting that changed at the heat pump without a write of its own, so a change nobody asked for through Home Assistant can be traced;
 - never cools on its own, since only Hydronicus watches the dew point.
 
 Add an adapter in its own directory with a README that covers the supported models, installation, what it writes, and how it hands over, and add tests for its write rules next to [the existing ones](../tests/test_adapters.py).

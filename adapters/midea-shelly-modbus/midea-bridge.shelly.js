@@ -20,7 +20,7 @@
 // No entity is bound to the Shelly's MQTT connection, so a short reconnect
 // changes nothing in Home Assistant. The health and the readings expire
 // instead, EXPIRE_AFTER_S after their last publish, which shows a bridge that
-// is really gone as unavailable.
+// is really gone as unavailable. A reconnect is counted on <base>/bridge.
 //
 // Topics, with <base> = CONFIG.base:
 //   <base>/state          retained JSON of every mapped value, at least every
@@ -28,11 +28,24 @@
 //   <base>/modbus_healthy retained ON or OFF, at least every CONFIG.republishMs
 //   <base>/handover       retained ON or OFF
 //   <base>/write_result   JSON of the last write or refusal
+//   <base>/bridge         retained JSON about the bridge itself: when it started,
+//                         failed Modbus calls and MQTT connects since; at least
+//                         every CONFIG.republishMs, whether or not Modbus answers
+//   <base>/diag           retained JSON of slow diagnostic readings, from a good
+//                         poll and at most once per CONFIG.republishMs
+//   <base>/changed        JSON {name, from, to} of a setting that changed without
+//                         a write of the bridge's
 //   <base>/set/<name>     a requested value from Home Assistant
 //   <base>/heartbeat      any message from Home Assistant, at least every minute
 //
 // Shelly scripts have no hoisting, at most 5 timers and 5 RPC calls in
-// progress, so Modbus calls go strictly one at a time.
+// progress, so Modbus calls go strictly one at a time. Deeply nested callbacks
+// can crash a Shelly, so callbacks stay shallow. The script's heap is about
+// 25 KB and running out of it stops the script, so nothing is allocated per
+// poll that need not be, and JSON is built only when it is published.
+
+// Equals the Hydronicus release this script ships with; sent as sw_version.
+var VERSION = '3.0.0';
 
 var CONFIG = {
   serialId: 100,
@@ -111,7 +124,15 @@ var state = {
   watchdog: null,
   timer: null,
   block: 0,
-  ok: false
+  ok: false,
+  slow: false, // the slow block, H:100 to H:131, was read in this cycle
+  diagAt: null, // uptime ms of the last diag publish
+  bridgeAt: null, // uptime ms of the last bridge publish
+  startMs: 0, // uptime ms when the script started
+  started: null, // unix time the script started, once the clock is known
+  errors: 0, // failed Modbus calls since the start
+  connects: 0, // MQTT connects since the start
+  seen: {} // setting -> the value the bridge last saw, or null to learn it again
 };
 
 function uptimeMs() {
@@ -186,7 +207,9 @@ function snapshot() {
     internal_pump: bit(129, 0x0008),
     external_pump: bit(129, 0x0040),
     alarm: bit(129, 0x1000),
-    running: bit(129, 0x2000)
+    running: bit(129, 0x2000),
+    backup_heater: bit(129, 0x0003), // IBH1 or IBH2
+    tank_heater: bit(129, 0x0004) // TBH
   };
 }
 
@@ -215,6 +238,61 @@ function publishHealth(force) {
   if (!force && uptimeMs() - state.healthAt < CONFIG.republishMs) return;
   state.healthAt = uptimeMs();
   publish('modbus_healthy', state.healthy ? 'ON' : 'OFF', true);
+}
+
+// The bridge about itself, sent like the health. The start time is worked
+// back from the uptime once the clock is known, so a late clock still gives it.
+function publishBridge(force) {
+  var now;
+  if (!force && state.bridgeAt !== null && uptimeMs() - state.bridgeAt < CONFIG.republishMs) return;
+  state.bridgeAt = uptimeMs();
+  if (state.started === null) {
+    now = Shelly.getComponentStatus('sys').unixtime;
+    if (now) state.started = Math.round(now - (state.bridgeAt - state.startMs) / 1000);
+  }
+  publish('bridge', JSON.stringify({ started: state.started, modbus_errors: state.errors, mqtt_connects: state.connects }), true);
+}
+
+// The slow readings change every poll, so they are kept out of the state,
+// whose every change is a publish and a recorder row of the fresh readings,
+// and sent at most once per CONFIG.republishMs, from a poll that read them.
+function publishDiag() {
+  if (!state.slow || (state.diagAt !== null && uptimeMs() - state.diagAt < CONFIG.republishMs)) return;
+  state.diagAt = uptimeMs();
+  publish('diag', JSON.stringify({
+    fan_speed: raw[102],
+    expansion_valve: raw[103],
+    t3: word(106),
+    tp: word(108),
+    th: word(109),
+    t2: word(112),
+    t2b: word(113),
+    high_pressure: raw[116],
+    outdoor_current: raw[118],
+    compressor_hours: raw[122]
+  }), true);
+}
+
+function shown(name, value) {
+  return name === 'mode' ? modeName(value) || value : value;
+}
+
+// Reports each setting that reads differently from what the bridge last saw.
+// The first read of a setting only learns it, and a write of the bridge's that
+// its read-back confirms is learned before this runs, so it is never reported.
+function noticeChanges() {
+  var i, name, now, was;
+  for (i = 0; i < NAMES.length; i++) {
+    name = NAMES[i];
+    now = current(name);
+    if (now === null) continue;
+    was = state.seen[name];
+    if (was !== undefined && was !== null && was !== now) {
+      print('[bridge] ' + name + ' changed without the bridge');
+      publish('changed', JSON.stringify({ name: name, from: shown(name, was), to: shown(name, now) }), false);
+    }
+    state.seen[name] = now;
+  }
 }
 
 function setHealthy(value) {
@@ -250,6 +328,7 @@ function modbus(method, params, done) {
   function finish(result, error) {
     if (seq !== state.seq) return;
     state.seq++;
+    if (error) state.errors++;
     stopWatchdog();
     done(result, error);
   }
@@ -350,11 +429,16 @@ function afterReadBack(result, error) {
   var job = state.job;
   var s = SETTINGS[job.name];
   if (error) {
+    // Whether the write took is unknown, so the next read learns it again.
+    state.seen[job.name] = null;
     report(job.name, job.value, null, false, 'read-back failed: ' + error);
   } else {
     raw[s.reg] = result.values[0];
     var back = current(job.name);
     job.ok = back === job.value;
+    // What the setting reads now follows the bridge's own write, taken or not.
+    state.seen[job.name] = back;
+    noticeChanges();
     report(job.name, job.value, back, job.ok, job.ok ? 'written' : 'not taken by the heat pump');
   }
   finishJob();
@@ -367,6 +451,7 @@ function readBack() {
 function afterWrite(result, error) {
   var job = state.job;
   if (error) {
+    state.seen[job.name] = null;
     report(job.name, job.value, current(job.name), false, 'write failed: ' + error);
     finishJob();
     return;
@@ -384,6 +469,9 @@ function afterFreshRead(result, error) {
     return;
   }
   raw[s.reg] = result.values[0];
+  // A change at the controller may first show here, and would otherwise end
+  // as an unchanged request.
+  noticeChanges();
   var why = refusal(job);
   if (why) {
     job.ok = why === 'unchanged';
@@ -430,14 +518,17 @@ function endCycle() {
     state.failures = 0;
     setHealthy(true);
     publishState();
+    publishDiag();
   } else {
     state.failures++;
     if (state.failures >= CONFIG.failuresBeforeUnhealthy) setHealthy(false);
   }
   publishHealth(false);
+  publishBridge(false);
   if (!state.handover && CONFIG.writesEnabled && uptimeMs() - state.heartbeatAt > CONFIG.handoverMs) handOver();
   state.block = 0;
   state.ok = false;
+  state.slow = false;
   later(state.queue.length ? CONFIG.gapMs : CONFIG.pollMs, step);
 }
 
@@ -446,7 +537,12 @@ function onBlock(result, error) {
   var i;
   if (result && result.values && result.values.length === block[1]) {
     for (i = 0; i < block[1]; i++) raw[block[0] + i] = result.values[i];
-    if (state.block === 0) state.ok = true;
+    if (state.block === 0) {
+      state.ok = true;
+      noticeChanges();
+    } else {
+      state.slow = true;
+    }
   } else if (state.block === 0) {
     print('[bridge] read failed: ' + error);
   }
@@ -493,13 +589,6 @@ function onHeartbeat() {
   }
 }
 
-function discovery(component, object, config) {
-  var device = Shelly.getDeviceInfo();
-  config.unique_id = device.id + '_midea_' + object;
-  config.device = { identifiers: [device.id + '_midea'], name: 'Midea heat pump', manufacturer: 'Midea' };
-  MQTT.publish(CONFIG.discoveryPrefix + '/' + component + '/' + device.id + '_midea/' + object + '/config', JSON.stringify(config), 1, true);
-}
-
 // The water temperatures are Hydronicus's condensation reference, the
 // compressor frequency gives it the compressor's starts and cycle length, and
 // the outdoor reading feeds its heating curve and heating limit. It ages a
@@ -510,75 +599,126 @@ function discovery(component, object, config) {
 // calm night.
 var FRESH = ['tw_in', 'tw_out', 't4', 'compressor_hz'];
 
-function sensor(object, name, unit, deviceClass) {
-  var config = { name: name, state_topic: CONFIG.base + '/state', value_template: '{{ value_json.' + object + ' }}', expire_after: EXPIRE_AFTER_S };
-  if (FRESH.indexOf(object) >= 0) config.force_update = true;
-  if (unit) config.unit_of_measurement = unit;
-  if (deviceClass) {
-    config.device_class = deviceClass;
-    config.state_class = 'measurement';
+// Every entity, one per ';', its fields split by '|': component, object id,
+// name, topic under CONFIG.base, template, unit, device class, state class, and
+// D for a diagnostic entity. The template is f for an ON or OFF flag, v for the
+// value of the object id, another word for the value of that key, m for the
+// mode, or empty for none. One string, built only while announcing and read
+// one entity at a time, so it holds no memory between announcements.
+function entities() {
+  return 'switch|heating|Zone 1 heating or cooling|state|f;' +
+    'select|mode|Mode|state|m;' +
+    'switch|dhw|DHW|state|f;' +
+    'switch|curve_enabled|Weather curve|state|f;' +
+    'number|t5s|DHW setpoint|state|v|°C|temperature;' +
+    'number|t1s|Zone 1 water setpoint|state|v|°C|temperature;' +
+    'number|curve|Weather curve number|state|v;' +
+    'sensor|tw_in|Water inlet|state|v|°C|temperature|measurement;' +
+    'sensor|tw_out|Water outlet|state|v|°C|temperature|measurement;' +
+    'sensor|t4|Outdoor|state|v|°C|temperature|measurement;' +
+    'sensor|t1|Total water outlet|state|v|°C|temperature|measurement;' +
+    'sensor|t5|DHW tank|state|v|°C|temperature|measurement;' +
+    'sensor|compressor_hz|Compressor frequency|state|v|Hz|frequency|measurement;' +
+    'sensor|activity|Activity|state|v||enum;' +
+    'sensor|operating_mode|Operating mode code|state|v||||D;' +
+    'sensor|fault|Fault code|state|v;' +
+    'binary_sensor|internal_pump|Internal pump|state|f||running;' +
+    'binary_sensor|external_pump|External pump|state|f||running;' +
+    'binary_sensor|defrost|Defrost|state|f||running;' +
+    'binary_sensor|dhw_valve|DHW valve|state|f||opening;' +
+    'binary_sensor|alarm|Alarm|state|f||problem;' +
+    'binary_sensor|running|Running|state|f||running||D;' +
+    'binary_sensor|backup_heater|Backup heater|state|f||heat||D;' +
+    'binary_sensor|tank_heater|Tank heater|state|f||heat||D;' +
+    'binary_sensor|modbus_healthy|Modbus healthy|modbus_healthy|||connectivity;' +
+    'binary_sensor|handover|Handover to controller|handover;' +
+    'sensor|write_result|Last write|write_result|reason;' +
+    'sensor|changed|Last change at the controller|changed|name;' +
+    'sensor|started|Bridge started|bridge|t||timestamp||D;' +
+    'sensor|modbus_errors|Modbus errors|bridge|v|||total_increasing|D;' +
+    'sensor|mqtt_connects|MQTT connects|bridge|v|||total_increasing|D;' +
+    'sensor|fan_speed|Fan speed|diag|v|rpm||measurement|D;' +
+    'sensor|expansion_valve|Expansion valve|diag|v|||measurement|D;' +
+    'sensor|t3|Coil T3|diag|v|°C|temperature|measurement|D;' +
+    'sensor|tp|Discharge Tp|diag|v|°C|temperature|measurement|D;' +
+    'sensor|th|Suction Th|diag|v|°C|temperature|measurement|D;' +
+    'sensor|t2|Refrigerant liquid T2|diag|v|°C|temperature|measurement|D;' +
+    'sensor|t2b|Refrigerant gas T2B|diag|v|°C|temperature|measurement|D;' +
+    'sensor|high_pressure|High pressure|diag|v|kPa|pressure|measurement|D;' +
+    'sensor|outdoor_current|Outdoor unit current|diag|v|A|current|measurement|D;' +
+    'sensor|compressor_hours|Compressor run time|diag|v|h|duration|total_increasing|D';
+}
+
+// The handover, the last write and the last change do not expire. The
+// handover describes the heat pump's own settings, which outlast the bridge: a
+// handover that happened stays true after the bridge is gone, and expiring it
+// would read as no handover. The other two are events, not readings.
+var EVENTS = ['handover', 'write_result', 'changed'];
+
+function entityConfig(r) {
+  var base = CONFIG.base;
+  var c = { name: r[2], state_topic: base + '/' + r[3] };
+  var t = r[4];
+  var limits = CONFIG.limits[r[1]];
+  if (t === 'f') c.value_template = "{{ 'ON' if value_json." + r[1] + " else 'OFF' }}";
+  else if (t === 'm') c.value_template = "{{ value_json.mode if value_json.mode in ['Heat', 'Cool'] else 'None' }}";
+  else if (t === 't') c.value_template = '{{ as_datetime(value_json.' + r[1] + ') if value_json.' + r[1] + ' else None }}';
+  else if (t) c.value_template = '{{ value_json.' + (t === 'v' ? r[1] : t) + ' }}';
+  if (r[5]) c.unit_of_measurement = r[5];
+  if (r[6]) c.device_class = r[6];
+  if (r[7]) c.state_class = r[7];
+  if (r[8]) c.entity_category = 'diagnostic';
+  if (r[0] === 'sensor' || r[0] === 'binary_sensor') {
+    if (EVENTS.indexOf(r[3]) < 0) c.expire_after = EXPIRE_AFTER_S;
+    else if (r[3] !== 'handover') c.json_attributes_topic = c.state_topic;
+  } else {
+    c.command_topic = base + '/set/' + r[1];
   }
-  discovery('sensor', object, config);
+  if (FRESH.indexOf(r[1]) >= 0) c.force_update = true;
+  if (r[1] === 'mode') c.options = ['Heat', 'Cool'];
+  if (r[1] === 'activity') c.options = ACTIVITIES;
+  if (r[0] === 'number') {
+    c.min = r[1] === 't1s' ? CONFIG.limits.t1s_cool[0] : limits[0];
+    c.max = limits[1];
+    c.step = 1;
+    c.mode = 'box';
+  }
+  return c;
 }
 
-function flag(object, name, deviceClass) {
-  discovery('binary_sensor', object, {
-    name: name,
-    state_topic: CONFIG.base + '/state',
-    value_template: "{{ 'ON' if value_json." + object + " else 'OFF' }}",
-    device_class: deviceClass,
-    expire_after: EXPIRE_AFTER_S
-  });
-}
-
-function control(component, object, name, extra) {
-  var config = { name: name, state_topic: CONFIG.base + '/state', command_topic: CONFIG.base + '/set/' + object };
-  var keys = Object.keys(extra);
-  var i;
-  for (i = 0; i < keys.length; i++) config[keys[i]] = extra[keys[i]];
-  discovery(component, object, config);
-}
-
+// Each entity is sent as a retained discovery config, one at a time.
 function announce() {
-  var t5s = CONFIG.limits.t5s;
-  var t1s = CONFIG.limits.t1s;
-  var curve = CONFIG.limits.curve;
-  control('switch', 'heating', 'Zone 1 heating or cooling', { value_template: "{{ 'ON' if value_json.heating else 'OFF' }}" });
-  control('select', 'mode', 'Mode', { value_template: "{{ value_json.mode if value_json.mode in ['Heat', 'Cool'] else 'None' }}", options: ['Heat', 'Cool'] });
-  control('switch', 'dhw', 'DHW', { value_template: "{{ 'ON' if value_json.dhw else 'OFF' }}" });
-  control('switch', 'curve_enabled', 'Weather curve', { value_template: "{{ 'ON' if value_json.curve_enabled else 'OFF' }}" });
-  control('number', 't5s', 'DHW setpoint', { value_template: '{{ value_json.t5s }}', min: t5s[0], max: t5s[1], step: 1, mode: 'box', unit_of_measurement: '°C', device_class: 'temperature' });
-  control('number', 't1s', 'Zone 1 water setpoint', { value_template: '{{ value_json.t1s }}', min: CONFIG.limits.t1s_cool[0], max: t1s[1], step: 1, mode: 'box', unit_of_measurement: '°C', device_class: 'temperature' });
-  control('number', 'curve', 'Weather curve number', { value_template: '{{ value_json.curve }}', min: curve[0], max: curve[1], step: 1, mode: 'box' });
-  sensor('tw_in', 'Water inlet', '°C', 'temperature');
-  sensor('tw_out', 'Water outlet', '°C', 'temperature');
-  sensor('t4', 'Outdoor', '°C', 'temperature');
-  sensor('t1', 'Total water outlet', '°C', 'temperature');
-  sensor('t5', 'DHW tank', '°C', 'temperature');
-  sensor('compressor_hz', 'Compressor frequency', 'Hz', 'frequency');
-  discovery('sensor', 'activity', { name: 'Activity', state_topic: CONFIG.base + '/state', value_template: '{{ value_json.activity }}', device_class: 'enum', options: ACTIVITIES, expire_after: EXPIRE_AFTER_S });
-  discovery('sensor', 'operating_mode', { name: 'Operating mode code', state_topic: CONFIG.base + '/state', value_template: '{{ value_json.operating_mode }}', entity_category: 'diagnostic', expire_after: EXPIRE_AFTER_S });
-  sensor('fault', 'Fault code', null, null);
-  flag('internal_pump', 'Internal pump', 'running');
-  flag('external_pump', 'External pump', 'running');
-  flag('defrost', 'Defrost', 'running');
-  flag('dhw_valve', 'DHW valve', 'opening');
-  flag('alarm', 'Alarm', 'problem');
-  discovery('binary_sensor', 'modbus_healthy', { name: 'Modbus healthy', state_topic: CONFIG.base + '/modbus_healthy', device_class: 'connectivity', expire_after: EXPIRE_AFTER_S });
-  // The handover does not expire: it describes the heat pump's own settings,
-  // which outlast the bridge. A handover that happened stays true after the
-  // bridge is gone, and expiring it would read as no handover.
-  discovery('binary_sensor', 'handover', { name: 'Handover to controller', state_topic: CONFIG.base + '/handover' });
-  discovery('sensor', 'write_result', { name: 'Last write', state_topic: CONFIG.base + '/write_result', value_template: '{{ value_json.reason }}', json_attributes_topic: CONFIG.base + '/write_result' });
+  var id = Shelly.getDeviceInfo().id;
+  var device = { identifiers: [id + '_midea'], name: 'Midea heat pump', manufacturer: 'Midea', sw_version: VERSION };
+  var list = entities();
+  var at = 0;
+  var end, r, c;
+  while (at < list.length) {
+    end = list.indexOf(';', at);
+    if (end < 0) end = list.length;
+    r = list.slice(at, end).split('|');
+    at = end + 1;
+    c = entityConfig(r);
+    c.unique_id = id + '_midea_' + r[1];
+    c.device = device;
+    MQTT.publish(CONFIG.discoveryPrefix + '/' + r[0] + '/' + id + '_midea/' + r[1] + '/config', JSON.stringify(c), 1, true);
+  }
 }
 
 function onConnect() {
   print('[bridge] MQTT connected');
   announce();
   state.published = '';
+  state.diagAt = null;
   publishHealth(true);
+  publishBridge(true);
   publish('handover', state.handover ? 'ON' : 'OFF', true);
   publishState();
+}
+
+function onMqttConnect() {
+  state.connects++;
+  onConnect();
 }
 
 function onHomeAssistantStatus(topic, message) {
@@ -598,8 +738,9 @@ function main() {
   var i;
   for (i = 0; i < names.length; i++) state.budget[names[i]].start = uptimeMs();
   state.heartbeatAt = uptimeMs();
+  state.startMs = uptimeMs();
   try {
-    MQTT.setConnectHandler(onConnect);
+    MQTT.setConnectHandler(onMqttConnect);
     MQTT.subscribe(CONFIG.base + '/set/+', onSet);
     MQTT.subscribe(CONFIG.base + '/heartbeat', onHeartbeat);
     MQTT.subscribe(CONFIG.discoveryPrefix + '/status', onHomeAssistantStatus);
