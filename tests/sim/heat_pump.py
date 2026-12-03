@@ -14,6 +14,10 @@ The heat pump follows what was measured on a Midea unit:
   starts again once it is ``start_below`` under it, never sooner than
   ``restart_delay`` after it stopped.
 - Space heating off stops the compressor and the internal pump at once.
+- With ``follow_setpoint``, the leaving water target is the supply setpoint
+  number while the weather curve switch is off, as on a Midea, and the house
+  reports the leaving water and the compressor frequency to the source's
+  ``outlet_sensor`` and ``compressor_sensor`` when the Plant binds them.
 - An internal pump that starts from standstill may fault with E8, water flow
   failure, ``e8_delay`` later; the heat pump then stops heating and its pump
   for ``e8_duration``, and three E8 within an hour latch it as E0.
@@ -33,7 +37,7 @@ from typing import Final
 
 from custom_components.hydronicus.core.model import LoopRef, Plant
 from tests.sim.harness import Sim
-from tests.sim.world import SwitchBody
+from tests.sim.world import SensorBody, SwitchBody
 
 # Seconds per physics step.
 DT: Final = 5.0
@@ -141,6 +145,7 @@ class HeatPumpHouse:
         internal_pump: str = "heat_pump",
         secondary_pump: str = "heating",
         alarm: str | None = None,
+        follow_setpoint: bool = False,
     ) -> None:
         self.sim = sim
         self.settings = settings or HeatPumpSettings()
@@ -149,6 +154,7 @@ class HeatPumpHouse:
         self.internal_pump = internal_pump
         self.secondary_pump = secondary_pump
         self.alarm = alarm
+        self.follow_setpoint = follow_setpoint
         self.room = dict.fromkeys(ROOMS, temperature)
         self.emitter = dict.fromkeys(EMITTERS, temperature)
         self.primary = 30.0
@@ -169,6 +175,12 @@ class HeatPumpHouse:
             peak=dict.fromkeys(ROOMS, temperature),
         )
         self._heating = False
+        source = self.plant.source
+        if follow_setpoint and source is not None:
+            outlet = None if source.supply is None else source.supply.outlet_sensor
+            for entity in (outlet, source.compressor_sensor):
+                if entity is not None:
+                    sim.world.sensors.setdefault(entity, SensorBody(0.0))
         self._report()
 
     # Inputs from the controlled plant
@@ -188,6 +200,19 @@ class HeatPumpHouse:
     def flowing(self) -> list[str]:
         """The loops that carry the secondary water now."""
         return [ref for ref in EMITTERS if self.sim.flowing(ref)]
+
+    def leaving_target(self, t: float) -> float:
+        """The leaving water target: the weather curve, or the supply setpoint while it is off."""
+        source = self.plant.source
+        if self.follow_setpoint and source is not None and source.supply is not None:
+            curve = source.weather_curve
+            if curve is None or not self.sim.is_on(curve.switch):
+                return self.sim.world.number(source.supply.entity)
+        return self.settings.curve(self.outdoor(t))
+
+    def frequency(self) -> float:
+        """An illustrative compressor frequency in Hz, zero while it rests."""
+        return round(20.0 + 6.0 * self.output) if self.compressor else 0.0
 
     def faulted(self) -> bool:
         return self.latched or self.fault_until is not None
@@ -216,7 +241,7 @@ class HeatPumpHouse:
             self.metrics.request_starts.append(t)
         self._heating = heating
         self._faults(t)
-        target = settings.curve(self.outdoor(t))
+        target = self.leaving_target(t)
         if (
             not heating
             or self.faulted()
@@ -337,6 +362,14 @@ class HeatPumpHouse:
     def _report(self) -> None:
         for zone, temperature in self.room.items():
             self.sim.set_zone_temperature(zone, round(temperature / RESOLUTION) * RESOLUTION)
+        source = self.plant.source
+        if not self.follow_setpoint or source is None:
+            return
+        outlet = None if source.supply is None else source.supply.outlet_sensor
+        if outlet is not None:
+            self.sim.set_sensor(outlet, round(self.primary / RESOLUTION) * RESOLUTION)
+        if source.compressor_sensor is not None:
+            self.sim.set_sensor(source.compressor_sensor, self.frequency())
 
 
 def daily(mean: float, swing: float = 3.0) -> Callable[[float], float]:
