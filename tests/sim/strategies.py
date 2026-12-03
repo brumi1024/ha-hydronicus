@@ -254,6 +254,7 @@ def _sources() -> st.SearchStrategy[Source]:
         start_threshold=st.sampled_from([None, 1.0, 2.0]),
         health_sensor=st.none() | st.just("binary_sensor.source_healthy"),
         inhibit_sensor=st.none() | st.just("binary_sensor.source_inhibit"),
+        defrost_sensor=st.none() | st.just("binary_sensor.source_defrost"),
         write_interval=st.sampled_from([None, 300.0]),
     )
 

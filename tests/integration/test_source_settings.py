@@ -1,4 +1,4 @@
-"""The source in Home Assistant: DHW entities and boosts, the inhibit, compressor diagnostics."""
+"""The source in Home Assistant: DHW and boosts, the inhibit, the defrost, compressor counts."""
 
 from __future__ import annotations
 
@@ -226,3 +226,42 @@ async def test_a_heating_decrease_follows_the_outlet_reading_in_stages(
     assert view.desired.reasons["source_supply"] == (
         "supply target 34.0 °C, lowered in stages to 30.0 °C while the outlet reads 38.0 °C"
     )
+
+
+async def test_a_defrost_holds_the_end_of_demand_until_it_ends(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    Actuators(hass)
+    for entity in ("switch.boiler", "switch.pump", "switch.valve", "binary_sensor.defrost"):
+        hass.states.async_set(entity, "off")
+    temperature = "19"
+
+    async def advance(seconds: float) -> None:
+        """The room sensor reports every minute, so it stays fresh."""
+        for _ in range(int(seconds // 60)):
+            hass.states.async_set("sensor.flat", temperature, {"unit_of_measurement": "°C"})
+            await async_advance(hass, freezer, 60, step=10)
+
+    text = INHIBITED.replace(
+        "  inhibit_sensor: input_boolean.fireplace_heating\n",
+        "  defrost_sensor: binary_sensor.defrost\n",
+    )
+    hass.states.async_set("sensor.flat", temperature, {"unit_of_measurement": "°C"})
+    entry = await async_import(hass, text)
+    await async_set_options(hass, entry, armed=entry.runtime_data.plant.outputs(), control=True)
+    await async_call(hass, "select", "select_option", entity_id="select.flat_mode", option="heat")
+    await async_call(hass, "climate", "set_hvac_mode", entity_id="climate.flat", hvac_mode="heat")
+    await advance(120)
+    assert hass.states.get("switch.boiler").state == "on"
+
+    hass.states.async_set("binary_sensor.defrost", "on")
+    temperature = "24"
+    await advance(600)
+    assert hass.states.get("switch.boiler").state == "on", "the defrost holds the release"
+    assert hass.states.get("switch.valve").state == "on", "with the loop it takes heat from"
+    status = entity_id_of(hass, "sensor", f"{entry.runtime_data.plant.id}_status")
+    assert hass.states.get(status).state == "heating", "a defrost adds nothing to degraded"
+
+    hass.states.async_set("binary_sensor.defrost", "off")
+    await advance(120)
+    assert hass.states.get("switch.boiler").state == "off"

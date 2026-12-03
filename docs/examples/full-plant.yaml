@@ -54,6 +54,7 @@ source:
   write_interval: 60                         # fewest seconds between writes to one source output (default none)
   inhibit_sensor: binary_sensor.fireplace_supplies_zones   # on while another source supplies the zones; releases the request
   compressor_sensor: sensor.heat_pump_compressor_frequency   # above zero while the compressor runs; adds start statistics
+  defrost_sensor: binary_sensor.heat_pump_defrost   # on while the source defrosts; an ordinary release waits, at most 15 min
 
   # Supply temperature control: the supply setpoint number; all values in °C.
   # The Heating supply select chooses who owns heating: Heat pump curve, Fixed, or Hydronicus curve.

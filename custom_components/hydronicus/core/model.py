@@ -582,6 +582,10 @@ class Source:
     # A numeric sensor that reads above zero while the compressor runs, such as
     # its frequency, for the compressor's starts and cycle length diagnostics.
     compressor_sensor: str | None = None
+    # A binary sensor that reads on while the source defrosts: a release of the
+    # request for an ordinary reason, and the stop sequence after it, wait until
+    # it reads off, for a bounded time. Unavailable or unknown reads as off.
+    defrost_sensor: str | None = None
 
     @property
     def title(self) -> str:
@@ -999,6 +1003,7 @@ class HoldKind(StrEnum):
     DEMAND_MIN_OFF = "demand_min_off"
     GUARD_MIN_BLOCKED = "guard_min_blocked"
     EXERCISE = "exercise"
+    DEFROST = "defrost"
 
 
 @dataclass(frozen=True, slots=True)

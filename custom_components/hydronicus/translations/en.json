@@ -107,6 +107,7 @@
             "data": {
               "health_sensor": "Source health sensor",
               "handover_sensor": "Source handover sensor",
+              "defrost_sensor": "Source defrost sensor",
               "start_threshold": "Start threshold",
               "heat_sink_loops": "Heat sink loops",
               "hold_after_demand": "Hold after demand",
@@ -115,6 +116,7 @@
             "data_description": {
               "health_sensor": "A binary sensor that reads on while the source and its link are healthy, such as a Modbus bridge's health. While it is off, the source request is released at once and stays off. While it is unavailable, a source already running runs on, and a source at rest does not start.",
               "handover_sensor": "A binary sensor that reads on while something else controls the source, such as a bridge that handed the heat pump to its wired controller. Hydronicus then sends the source nothing and keeps the heat sink loops open while it may heat. Needs heat sink loops.",
+              "defrost_sensor": "A binary sensor that reads on while the heat pump defrosts. A release of the source request for lack of demand, the heating limit, or a change of mode waits until it reads off, for at most 15 minutes, and the loops that are open stay open so the defrost takes its heat from them. A fault still releases the request at once, and while it is unavailable nothing waits.",
               "start_threshold": "The total weight of calling loops needed before the source starts. Each loop's weight is set on the loop, 1 by default. Empty starts the source for any calling loop.",
               "heat_sink_loops": "Heating loops opened when every zone is satisfied before the source's minimum on time ends, so the source runs it out into them.",
               "hold_after_demand": "How long the source stays on into the heat sink loops after the last zone is satisfied, so a heat pump whose every stop restarts its pumps runs on between calls. Empty holds it for its minimum on time only.",

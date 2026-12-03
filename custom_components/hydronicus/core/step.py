@@ -177,6 +177,11 @@ TICK: Final = 0.001
 # leaves its pump against a shut loop no longer than an overrun does, and the
 # source's minimum on time runs for ten.
 RIDE_THROUGH: Final = 60.0
+# The longest a defrost holds a release of the source request, in seconds, counted
+# from when the source's defrost sensor turned on. Three times the longest defrost
+# measured on a Midea air-to-water heat pump, five minutes, so a long defrost ends
+# well within it and only a sensor stuck on reaches it.
+DEFROST_HOLD: Final = 900.0
 # How far, in steps of the setpoint's resolution, a heating target must move
 # from the last one Hydronicus proposed before the proposal changes.
 SETPOINT_HYSTERESIS: Final = 0.6
@@ -2272,6 +2277,7 @@ class _Plan:
         self.surely_requested = source is not None and ev.surely_on(source.request)
         self.wanted = {loop for loop in plant.all_loops if self.is_wanted(loop)}
         self.heat_sink: set[Loop] = set()
+        self.defrost_sink: set[Loop] = set()
         self.exercised: set[Loop] = set()
         self.calling = any(self.calls_source(loop) for loop in self.wanted)
         self.demand_ended = (
@@ -2283,6 +2289,9 @@ class _Plan:
         )
         self.heat_sink = self.heat_sink_loops()
         self.wanted |= self.heat_sink
+        self.defrost_until = self.defrosting()
+        self.defrost_sink = self.defrost_loops()
+        self.wanted |= self.defrost_sink
         self.exercise()
         self.blocked = {
             pump.slug: self.pump_blocked(pump, exercise=pump.slug == self.exercising)
@@ -2373,6 +2382,7 @@ class _Plan:
         return (
             loop.runs.kind is not RunKind.WITH_SOURCE
             and loop not in self.heat_sink
+            and loop not in self.defrost_sink
             and loop not in self.exercised
         )
 
@@ -2431,6 +2441,62 @@ class _Plan:
             elif not self.guard_blocked[loop]:
                 ev.reasons[key] = "heat sink while the source is held"
                 sink.add(loop)
+        return sink
+
+    def defrosting(self) -> float | None:
+        """Until when a defrost holds a release of the request, or None while none does.
+
+        That is while Hydronicus requests a source that is seen on and its defrost
+        sensor reads on, for at most ``DEFROST_HOLD`` from when it turned on. A
+        sensor that is unavailable or unknown reads as off, and an owner's choice of
+        mode waits as it does for the minimum on time; Control equipment turned off
+        and a handover do not.
+        """
+        ev, source = self.ev, self.plant.source
+        self.defrost_expired = False
+        if (
+            source is None
+            or source.defrost_sensor is None
+            or ev.handover
+            or not (self.active or self.winding_down)
+            or not ev.state.source_request
+            or not ev.surely_on(source.request)
+            or (observed := ev.obs.readiness.get(source.defrost_sensor)) is None
+            or observed.on is not True
+        ):
+            return None
+        until = observed.since + DEFROST_HOLD
+        if ev.reached(until):
+            self.defrost_expired = True
+            return None
+        return until
+
+    def defrost_loops(self) -> set[Loop]:
+        """The loops kept open while a defrost holds a release of the request.
+
+        Once no loop calls, the loops that pass flow in the mode would close after
+        the release; a defrost takes its heat from them, so those that are ready
+        with their pump running stay open until it ends. None opens or starts. They
+        are held only while the request is seen on, so a release that does not wait,
+        such as on a fault, runs its stop sequence once the request is seen off.
+        """
+        ev = self.ev
+        if self.defrost_until is None or self.calling:
+            return set()
+        sink: set[Loop] = set()
+        for loop in self.plant.all_loops:
+            pump = ev._pumps[loop.pump]
+            if (
+                loop in self.wanted
+                or self.mode not in loop.modes
+                or self.guard_blocked[loop]
+                or not ev.ready(loop)
+                or (pump.switch is not None and not ev.surely_on(pump.switch))
+                or any(not ev.usable(entity) for entity in self.needs(loop))
+            ):
+                continue
+            ev.reasons[str(loop.ref)] = "held open while the source defrosts"
+            sink.add(loop)
         return sink
 
     def handover_sink(self, source: Source) -> set[Loop]:
@@ -3029,7 +3095,19 @@ class _Plan:
             ):
                 reasons["source"] = "held after demand, into its heat sink"
                 return True
+            if qualifying and self.defrost_until is not None:
+                # A release for an ordinary reason waits for the defrost to end,
+                # since a stop now cuts it short and restarts from a frosted coil.
+                ev.hold("source", HoldKind.DEFROST, self.defrost_until)
+                reasons["source"] = "held while the source defrosts"
+                return True
             reasons["source"] = ev.warm_reason() if warm else "released"
+            if self.defrost_expired:
+                assert source.defrost_sensor is not None
+                reasons["source"] += (
+                    f"; {source.defrost_sensor} has read on for over "
+                    f"{DEFROST_HOLD / 60:g} min, so the defrost holds it no longer"
+                )
             return False
         if (
             not demanded
