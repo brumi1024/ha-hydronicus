@@ -112,6 +112,13 @@ The source is reached only through generic entities, so Hydronicus does not know
 
 The source keeps minimum on and off times from observed request transitions, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
 
+A source that Hydronicus requests is released only on positive evidence, never for missing information.
+A health sensor that reports a fault, a mode select that shows another option, a mode switch in the wrong state, and a write still on its way release it at once.
+A health sensor, a mode select, a mode switch, or a heating supply number that is unavailable or unknown only keeps a source at rest from starting; one that runs goes on, and the status names the missing input until it reports.
+What protects against damage still fails closed: in cooling an unavailable supply number releases the request, since cooling keeps its whole lower bound, and the condensation guards block on any missing input.
+A release that is not carried out yet, with the request still seen on, is withdrawn once its cause clears: that is a continuation, not a start, so the minimum off time and the start threshold do not apply and the minimum on time keeps counting from the real start.
+Once the request is seen off, the minimum off time applies as always.
+
 ## Adapters
 
 A heat pump rarely exposes those entities by itself.
@@ -139,6 +146,7 @@ A service call that returns is not a confirmation; only the output's state in Ho
 Until an output shows the result, Hydronicus assumes the worst: a pump asked to stop may still run, so its last open loop stays open.
 An unconfirmed call is modeled as possibly acting until its 10-second timeout, and is retried with backoff up to every 5 minutes; after three attempts a Repair names the output and the Plant's status reads `degraded`.
 A valve, a switched pump, or the source request that goes unavailable keeps its last known state for 60 seconds, counted from when it went, so a device whose connection drops for a second neither closes a loop's path nor releases the source; past that it is unavailable, and every rule that fails closed on it applies.
+The source's other inputs get no such grace and need none: missing information never stops a source that runs, as [the source](#the-source) describes.
 
 Hydronicus commands an output only while it is **armed** and **Control equipment** is on.
 A new Plant has nothing armed and control off, and runs in **Dry run**: it sends nothing, records each command it would send as proposed, and treats the proposal as followed, so the sequence advances just as it would for real.

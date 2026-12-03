@@ -134,9 +134,17 @@ def test_an_outage_past_the_grace_releases_the_heat_pump() -> None:
     assert desired.source_request is False
     assert desired.outputs["switch.hp"] == OFF
     assert set(state.known_outputs) == set(OUTPUTS) - set(PRO_4PM)
-    # The 4PM's return 90 s on is a return from a real outage, not part of a blip.
-    _, desired, _ = step(PLANT, heating(), state, LOST + 90.0)
+    # The release is carried out, so the 4PM's return 90 s on is a return from a
+    # real outage, not part of a blip: the heat pump rests its minimum off time.
+    stopped = LOST + due + 1.0
+    observations = heating()
+    observations = replace(
+        observations, outputs={**observations.outputs, "switch.hp": SwitchState(False, stopped)}
+    )
+    state, _, _ = step(PLANT, observations, state, stopped)
+    _, desired, _ = step(PLANT, observations, state, LOST + 90.0)
     assert desired.source_request is False
+    assert desired.reasons["source"] == "held off for its minimum off time"
 
 
 def test_a_pump_lost_past_the_grace_releases_the_heat_pump() -> None:

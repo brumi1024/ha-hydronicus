@@ -50,7 +50,7 @@ source:
   heat_sink_loops: [living_room.floor]       # heating loops that take surplus heat while the request is held
   hold_after_demand: 14400                   # keep heating into heat_sink_loops after the last call; needs heat_sink_loops
   heat_sink_overshoot: 1                     # a heat sink takes heat while its zone is below target + this (default 1)
-  health_sensor: binary_sensor.heat_pump_link_healthy   # off, unknown, or unavailable releases the request
+  health_sensor: binary_sensor.heat_pump_link_healthy   # off releases the request; unknown or unavailable only blocks a start
   handover_sensor: binary_sensor.heat_pump_local_control   # on while something else controls the source; needs heat_sink_loops
   write_interval: 60                         # fewest seconds between writes to one source output (default none)
   inhibit_sensor: binary_sensor.fireplace_supplies_zones   # on while another source supplies the zones; releases the request

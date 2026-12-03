@@ -115,7 +115,7 @@
               "heat_sink_overshoot": "Heat sink overshoot"
             },
             "data_description": {
-              "health_sensor": "A binary sensor that reads on while the source and its link are healthy, such as a Modbus bridge's health. While it is off or unavailable, the source request is released at once and stays off.",
+              "health_sensor": "A binary sensor that reads on while the source and its link are healthy, such as a Modbus bridge's health. While it is off, the source request is released at once and stays off. While it is unavailable, a source already running runs on, and a source at rest does not start.",
               "handover_sensor": "A binary sensor that reads on while something else controls the source, such as a bridge that handed the heat pump to its wired controller. Hydronicus then sends the source nothing and keeps the heat sink loops open while it may heat. Needs heat sink loops.",
               "start_threshold": "The total weight of calling loops needed before the source starts. Each loop's weight is set on the loop, 1 by default. Empty starts the source for any calling loop.",
               "heat_sink_loops": "Heating loops opened when every zone is satisfied before the source's minimum on time ends, so the source runs it out into them.",
@@ -1077,7 +1077,7 @@
     },
     "source_unhealthy": {
       "title": "{plant}: {source} is kept off by {entity_id}",
-      "description": "In Plant {plant}, the health sensor {entity_id} of {source} has not read healthy for at least 10 minutes, so Hydronicus released the source's request and does not ask it for heat or cooling. Zones that call still open their loops and run their switched pumps. Check the source and the link that reports its health, such as a Modbus bridge, its wiring, and its broker. The repair clears automatically once the health sensor reads on again."
+      "description": "In Plant {plant}, the health sensor {entity_id} of {source} has not read healthy for at least 10 minutes. While it reports a fault, Hydronicus releases the source's request and does not ask it for heat or cooling; while it is unavailable, a source already running runs on, but Hydronicus does not start it again. Zones that call still open their loops and run their switched pumps. Check the source and the link that reports its health, such as a Modbus bridge, its wiring, and its broker. The repair clears automatically once the health sensor reads on again."
     },
     "zone_not_responding": {
       "title": "{plant}, zone {zone}: {mode} has no effect",

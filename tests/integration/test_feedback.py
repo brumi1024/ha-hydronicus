@@ -76,7 +76,7 @@ async def test_a_source_health_sensor_releases_the_request_at_once_and_is_logged
     assert entry.runtime_data.view.desired.source_fault == (
         "source health sensor binary_sensor.modbus_healthy reports a fault"
     )
-    assert "releases its source: source health sensor" in caplog.text
+    assert "keeps its source off: source health sensor" in caplog.text
     fault = hass.states.get("binary_sensor.heat_source_fault")
     assert fault.state == "on"
     assert fault.attributes["reason"] == entry.runtime_data.view.desired.source_fault

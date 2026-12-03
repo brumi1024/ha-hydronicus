@@ -1073,7 +1073,12 @@ class PlantRuntime:
         if desired.source_fault != fault:
             if desired.source_fault is not None:
                 _LOGGER.warning(
-                    "Plant %s releases its source: %s", self.entry.title, desired.source_fault
+                    "Plant %s %s: %s",
+                    self.entry.title,
+                    "runs its source on but starts it no more"
+                    if desired.source_request
+                    else "keeps its source off",
+                    desired.source_fault,
                 )
             else:
                 _LOGGER.info("Plant %s: the source reads healthy again", self.entry.title)

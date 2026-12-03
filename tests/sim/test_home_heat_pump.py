@@ -12,6 +12,7 @@ from dataclasses import replace
 
 from custom_components.hydronicus.core.model import Mode, Plant
 from custom_components.hydronicus.core.reconcile import STATUS_RETRY
+from custom_components.hydronicus.core.step import ON
 from tests.sim.harness import Sim
 from tests.sim.plants import (
     BASEMENT_CEILING,
@@ -20,7 +21,9 @@ from tests.sim.plants import (
     FLOOR_PUMP,
     FLOOR_VALVE,
     HEAT_PUMP_HEALTHY,
+    HEAT_PUMP_MODE,
     HEAT_PUMP_REQUEST,
+    HEAT_PUMP_SETPOINT,
     HOME_HEAT_PUMP,
     LIVING_CEILING,
     plant,
@@ -300,6 +303,31 @@ def test_a_health_fault_stops_the_heat_pump_at_once_and_keeps_it_off() -> None:
         lambda: sim.is_on(HEAT_PUMP_REQUEST), 2 * REACTION, "the heat pump resumes once healthy"
     )
     assert sim.desired.source_fault is None
+
+
+def _bridge_drops_out(sim: Sim, seconds: float) -> None:
+    """Every entity the bridge owns goes unavailable for ``seconds``, as on a reconnect."""
+    for entity in (HEAT_PUMP_REQUEST, HEAT_PUMP_MODE, HEAT_PUMP_SETPOINT):
+        sim.unavailable(entity, seconds)
+    sim.set_contact(HEAT_PUMP_HEALTHY, None)
+    sim.schedule(sim.t + seconds, lambda: sim.set_contact(HEAT_PUMP_HEALTHY, True))
+
+
+def test_a_bridge_that_drops_out_never_stops_the_heat_pump() -> None:
+    sim = _house()
+    requested = _heat_basement(sim)
+    sim.run_for(600.0)
+
+    for seconds in (2.0, 120.0):
+        _bridge_drops_out(sim, seconds)
+        sim.always_for(
+            lambda: sim.is_on(HEAT_PUMP_REQUEST) and sim.is_on(BASEMENT_CEILING),
+            seconds + 600.0,
+            "the heat pump heats on through the bridge's dropout and after it",
+        )
+        assert sim.desired.reasons["source"] == "requested"
+    assert [on for t, on in sim.switched(HEAT_PUMP_REQUEST) if t > requested] == []
+    assert all(call.target == ON for call in sim.calls_to(HEAT_PUMP_REQUEST))
 
 
 def test_a_start_threshold_waits_for_enough_demand() -> None:
