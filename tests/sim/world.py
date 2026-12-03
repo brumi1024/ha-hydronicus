@@ -309,10 +309,6 @@ class World:
             self._sensor(plant.source.supply.outdoor_sensor, 5.0)
         if plant.changeover is not None:
             self._sensor(plant.changeover.outdoor_sensor, 5.0)
-        if plant.source and (guard := plant.source.no_load) is not None:
-            self._sensor(guard.supply_temperature, 35.0)
-            self._sensor(guard.return_temperature, 31.0)
-            self._sensor(guard.compressor_sensor, 0.0)
         for zone in plant.zones:
             for sensor in zone.temperature:
                 self._sensor(sensor.entity, DEFAULT_TEMPERATURE)

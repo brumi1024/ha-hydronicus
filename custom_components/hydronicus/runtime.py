@@ -111,7 +111,6 @@ from .entity import zone_unique_id
 from .flow_history import FlowHistory
 from .forecast import WeatherForecast
 from .issues import (
-    NO_LOAD_REPAIR_TRIPS,
     Issue,
     IssueKind,
     UnusableInputs,
@@ -126,7 +125,6 @@ from .issues import (
     outdoor_sensor_unusable,
     output_not_responding,
     outputs_awaiting_confirmation,
-    source_no_load,
     source_unhealthy,
     zone_area_issue,
     zone_not_responding,
@@ -1075,7 +1073,12 @@ class PlantRuntime:
         if desired.source_fault != fault:
             if desired.source_fault is not None:
                 _LOGGER.warning(
-                    "Plant %s releases its source: %s", self.entry.title, desired.source_fault
+                    "Plant %s %s: %s",
+                    self.entry.title,
+                    "runs its source on but starts it no more"
+                    if desired.source_request
+                    else "keeps its source off",
+                    desired.source_fault,
                 )
             else:
                 _LOGGER.info("Plant %s: the source reads healthy again", self.entry.title)
@@ -1285,10 +1288,6 @@ class PlantRuntime:
         for pump in plant.pumps:
             if pump.supply_temperature is not None:
                 kinds[pump.supply_temperature] = SensorKind.WATER
-        if plant.source is not None and (guard := plant.source.no_load) is not None:
-            kinds[guard.supply_temperature] = SensorKind.WATER
-            kinds[guard.return_temperature] = SensorKind.WATER
-            kinds[guard.compressor_sensor] = SensorKind.LEVEL
         if plant.source is not None and plant.source.compressor_sensor is not None:
             kinds[plant.source.compressor_sensor] = SensorKind.LEVEL
         for loop in plant.all_loops:
@@ -1597,8 +1596,6 @@ class PlantRuntime:
             dhw.disinfect_done is None or dhw.disinfect_failed > dhw.disinfect_done
         ):
             issues.append(disinfect_failed(reconciled))
-        if len(trips := self.state.no_load_trips) >= NO_LOAD_REPAIR_TRIPS:
-            issues.append(source_no_load(reconciled, len(trips)))
         current = tuple(issues)
         if current != self.issues or not self._issues_synced:
             self.issues, self._issues_synced = current, True

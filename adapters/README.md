@@ -28,7 +28,7 @@ A Plant's source binds these entities; only the request is required.
 | `binary_sensor` | `health_sensor` | On while the adapter reaches the heat pump. |
 | `binary_sensor` | `handover_sensor` | On while the heat pump runs on its own controller. |
 | `binary_sensor` | `running_sensor` | On while the heat pump runs. |
-| `sensor` | `compressor_sensor`, `no_load` | Compressor frequency, supply and return temperatures. |
+| `sensor` | `compressor_sensor` | Compressor frequency, for the compressor's starts and cycle length. |
 
 [The full example](../docs/examples/full-plant.yaml) shows each key in place.
 
@@ -40,6 +40,7 @@ A good adapter:
 - reads back every write and reports a write that did not take, instead of pretending it did;
 - writes only a whitelist of settings within their limits, and protects the heat pump's non-volatile memory with a write budget;
 - turns its health sensor off when it loses the heat pump, which releases the request;
+- does not tie its entities' availability to its own connection to the broker, but lets its health sensor and readings expire instead, so a reconnect changes nothing and an adapter that is gone still shows;
 - hands control back to the heat pump's own controller when Home Assistant goes quiet, and reports that through its handover sensor;
 - never cools on its own, since only Hydronicus watches the dew point.
 

@@ -93,7 +93,6 @@ from .model import (
     MinFlow,
     Mode,
     ModeSwitch,
-    NoLoadGuard,
     Plant,
     Preset,
     Pump,
@@ -148,7 +147,6 @@ _SOURCE_KEYS: Final = (
     "weather_curve",
     "warm_up",
     "feedback_timeout",
-    "max_starts_per_hour",
     "heat_sink_loops",
     "hold_after_demand",
     "heat_sink_overshoot",
@@ -158,16 +156,7 @@ _SOURCE_KEYS: Final = (
     "write_interval",
     "dhw",
     "inhibit_sensor",
-    "no_load",
     "compressor_sensor",
-)
-_NO_LOAD_KEYS: Final = (
-    "supply_temperature",
-    "return_temperature",
-    "compressor_sensor",
-    "delta",
-    "duration",
-    "hold_off",
 )
 _INHIBIT_DOMAINS: Final = ("binary_sensor", "input_boolean")
 _DHW_KEYS: Final = (
@@ -525,7 +514,6 @@ def _source(value: object, path: str) -> Source:
         supply=supply,
         weather_curve=_optional(source, "weather_curve", path, _weather_curve),
         warm_up=_warm_up(source, path, supply),
-        max_starts_per_hour=_max_starts(source, path),
         heat_sink_loops=_optional(source, "heat_sink_loops", path, _loop_refs) or (),
         hold_after_demand=_optional(source, "hold_after_demand", path, _number),
         heat_sink_overshoot=_number(
@@ -538,28 +526,7 @@ def _source(value: object, path: str) -> Source:
         write_interval=_optional(source, "write_interval", path, _number, positive=True),
         dhw=_optional(source, "dhw", path, _dhw),
         inhibit_sensor=_optional(source, "inhibit_sensor", path, _entity, _INHIBIT_DOMAINS),
-        no_load=_optional(source, "no_load", path, _no_load),
         compressor_sensor=_optional(source, "compressor_sensor", path, _entity, _SENSOR_DOMAINS),
-    )
-
-
-def _no_load(value: object, path: str) -> NoLoadGuard:
-    document = _mapping(value, path, _NO_LOAD_KEYS)
-    defaults = NoLoadGuard("", "", "")
-
-    def sensor(key: str) -> str:
-        return _entity(_required(document, key, path), _join(path, key), _SENSOR_DOMAINS)
-
-    def setting(key: str) -> float:
-        return _number(document.get(key, getattr(defaults, key)), _join(path, key), positive=True)
-
-    return NoLoadGuard(
-        supply_temperature=sensor("supply_temperature"),
-        return_temperature=sensor("return_temperature"),
-        compressor_sensor=sensor("compressor_sensor"),
-        delta=setting("delta"),
-        duration=setting("duration"),
-        hold_off=setting("hold_off"),
     )
 
 
@@ -684,16 +651,6 @@ def _whole(value: object, path: str) -> int:
     if not number.is_integer():
         raise PlantFileError(path, "Expected a whole number.")
     return int(number)
-
-
-def _max_starts(source: Mapping[str, Any], path: str) -> int | None:
-    if "max_starts_per_hour" not in source:
-        return None
-    key_path = _join(path, "max_starts_per_hour")
-    value = _number(source["max_starts_per_hour"], key_path, positive=True)
-    if not value.is_integer():
-        raise PlantFileError(key_path, "Expected a whole number of starts.")
-    return int(value)
 
 
 def _supply(value: object, path: str) -> SupplyControl:
@@ -1676,10 +1633,6 @@ def entity_paths(plant: Plant) -> dict[str, str]:
             bind(plant.source.curve_number.entity, "source.weather_curve.curve_number.entity")
         bind(plant.source.inhibit_sensor, "source.inhibit_sensor")
         bind(plant.source.compressor_sensor, "source.compressor_sensor")
-        if (guard := plant.source.no_load) is not None:
-            bind(guard.supply_temperature, "source.no_load.supply_temperature")
-            bind(guard.return_temperature, "source.no_load.return_temperature")
-            bind(guard.compressor_sensor, "source.no_load.compressor_sensor")
         if plant.source.dhw is not None:
             bind(plant.source.dhw.switch, "source.dhw.switch")
             bind(plant.source.dhw.setpoint, "source.dhw.setpoint")
@@ -1760,13 +1713,9 @@ _KEY_WORDS: Final = {
     "change": "temperature change",
     "max_duration": "maximum duration",
     "max_humidity": "maximum humidity",
-    "max_starts_per_hour": "maximum starts per hour",
     "dhw": "DHW",
     "max_boost": "maximum boost",
     "warm_up": "warm-up",
-    "no_load": "no-load guard",
-    "return_temperature": "return temperature sensor",
-    "delta": "temperature difference",
 }
 # A list key and the word for one of its items, which the path numbers from 1.
 _ITEM_WORDS: Final = {
@@ -1918,12 +1867,6 @@ def _export_source(source: Source) -> dict[str, Any]:
     if source.write_interval is not None:
         document["write_interval"] = _export_number(source.write_interval)
     document |= _export_set(source, ("inhibit_sensor", "compressor_sensor"))
-    if (guard := source.no_load) is not None:
-        document["no_load"] = {
-            "supply_temperature": guard.supply_temperature,
-            "return_temperature": guard.return_temperature,
-            "compressor_sensor": guard.compressor_sensor,
-        } | _export_changed(guard, NoLoadGuard("", "", ""), ("delta", "duration", "hold_off"))
     if (dhw := source.dhw) is not None:
         exported = _export_set(dhw, ("switch", "setpoint"))
         exported |= _export_changed(
@@ -1940,8 +1883,6 @@ def _export_source(source: Source) -> dict[str, Any]:
                 | _export_set(disinfect, ("window",))
             )
         document["dhw"] = exported
-    if source.max_starts_per_hour is not None:
-        document["max_starts_per_hour"] = source.max_starts_per_hour
     if source.start_threshold is not None:
         document["start_threshold"] = _export_number(source.start_threshold)
     if source.heat_sink_loops:

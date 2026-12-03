@@ -139,7 +139,6 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
     assert "towel_dryer" not in offered, "a loop that runs with the source is no heat sink"
     cycling = {
         "health_sensor": "binary_sensor.heat_pump_healthy",
-        "max_starts_per_hour": 3.0,
         "start_threshold": 1.5,
         "heat_sink_loops": ["living_area.floor"],
         "hold_after_demand": 14400.0,
@@ -150,14 +149,13 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
     source = entry.runtime_data.plant.source
     assert source is not None
     assert source.health_sensor == "binary_sensor.heat_pump_healthy"
-    assert source.max_starts_per_hour == 3
     assert source.start_threshold == 1.5
     assert [str(ref) for ref in source.heat_sink_loops] == ["living_area.floor"]
     assert (source.hold_after_demand, source.heat_sink_overshoot) == (14400.0, 0.5)
 
     result = await async_choose(flow, await async_reconfigure(hass, entry), "plant")
-    key, _ = section_field(result, "cycling", "max_starts_per_hour")
-    assert key.description == {"suggested_value": 3}
+    key, _ = section_field(result, "cycling", "start_threshold")
+    assert key.description == {"suggested_value": 1.5}
     result = await async_submit(flow, result, plant_step)
     await async_save(hass, result)
     assert entry.runtime_data.plant.source == source, "a form without the section keeps it"
@@ -169,7 +167,7 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
     assert cleared is not None
     assert (
         cleared.health_sensor,
-        cleared.max_starts_per_hour,
+        cleared.start_threshold,
         cleared.heat_sink_loops,
         cleared.hold_after_demand,
         cleared.heat_sink_overshoot,

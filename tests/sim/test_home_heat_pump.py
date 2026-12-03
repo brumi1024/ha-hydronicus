@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from custom_components.hydronicus.core.model import Mode, Plant
 from custom_components.hydronicus.core.reconcile import STATUS_RETRY
-from custom_components.hydronicus.core.step import START_WINDOW
+from custom_components.hydronicus.core.step import ON
 from tests.sim.harness import Sim
 from tests.sim.plants import (
     BASEMENT_CEILING,
@@ -20,11 +20,10 @@ from tests.sim.plants import (
     FIREPLACE_HEATING,
     FLOOR_PUMP,
     FLOOR_VALVE,
-    HEAT_PUMP_COMPRESSOR,
     HEAT_PUMP_HEALTHY,
+    HEAT_PUMP_MODE,
     HEAT_PUMP_REQUEST,
-    HEAT_PUMP_WATER_INLET,
-    HEAT_PUMP_WATER_OUTLET,
+    HEAT_PUMP_SETPOINT,
     HOME_HEAT_PUMP,
     LIVING_CEILING,
     plant,
@@ -43,8 +42,6 @@ ROOM = 21.2
 COLD = 19.5
 HOLD = 14400.0
 WRITE_INTERVAL = 300.0
-NO_LOAD_DURATION = 600.0
-NO_LOAD_HOLD_OFF = 1800.0
 VALVES = (BASEMENT_CEILING, BEDROOM_CEILING, LIVING_CEILING, FLOOR_VALVE)
 
 
@@ -68,6 +65,11 @@ def _heat_basement(sim: Sim) -> float:
         OPENING + 3 * REACTION,
         "the heat pump is requested once the basement's loop runs",
     )
+
+
+def _starts(sim: Sim) -> int:
+    """How often the heat pump's request has been seen turning on."""
+    return sum(1 for _, on in sim.switched(HEAT_PUMP_REQUEST) if on)
 
 
 def _requested_or_open(sim: Sim) -> bool:
@@ -209,7 +211,7 @@ def test_a_call_during_the_hold_needs_no_new_start() -> None:
     sim.run_for(600.0)
     sim.set_zone_temperature("basement", WARM)
     sim.run_for(MIN_ON + 600.0)
-    starts = len(sim.state.source_starts)
+    starts = _starts(sim)
 
     sim.set_zone_temperature("basement", COLD)
     sim.always_for(
@@ -219,7 +221,7 @@ def test_a_call_during_the_hold_needs_no_new_start() -> None:
     )
     assert sim.is_on(BASEMENT_CEILING)
     assert sim.desired.reasons["source"] == "requested"
-    assert len(sim.state.source_starts) == starts
+    assert _starts(sim) == starts
 
 
 def test_a_hold_survives_a_restart() -> None:
@@ -275,44 +277,6 @@ def test_the_heat_pump_rests_for_its_minimum_off_time() -> None:
     assert again >= released + MIN_OFF
 
 
-def _short_cycles() -> Plant:
-    home = plant(HOME_HEAT_PUMP)
-    assert home.source is not None
-    return replace(
-        home, source=replace(home.source, min_on=120.0, min_off=120.0, write_interval=None)
-    )
-
-
-def _cycle(sim: Sim) -> float:
-    """Run the heat pump once for its short minimum run and return when it started."""
-    started = _heat_basement(sim)
-    sim.run_until(started + 130.0)
-    sim.set_zone_temperature("basement", WARM)
-    sim.run_until_true(lambda: not sim.is_on(HEAT_PUMP_REQUEST), 2 * REACTION, "the short run ends")
-    sim.run_for(130.0)
-    return started
-
-
-def test_the_heat_pump_starts_at_most_three_times_an_hour_even_across_a_restart() -> None:
-    sim = _house(_short_cycles())
-    first = _cycle(sim)
-    _cycle(sim)
-    _cycle(sim)
-    sim.restart()
-
-    sim.set_zone_temperature("basement", COLD)
-    sim.always_for(
-        lambda: not sim.is_on(HEAT_PUMP_REQUEST),
-        first + START_WINDOW - sim.t - REACTION,
-        "a fourth start waits until the first start is an hour old",
-    )
-    assert sim.desired.reasons["source"] == "held off: 3 starts within the last hour"
-    fourth = sim.run_until_true(
-        lambda: sim.is_on(HEAT_PUMP_REQUEST), 3 * REACTION, "the fourth start comes then"
-    )
-    assert fourth >= first + START_WINDOW
-
-
 def test_a_health_fault_stops_the_heat_pump_at_once_and_keeps_it_off() -> None:
     sim = _house()
     requested = _heat_basement(sim)
@@ -339,6 +303,31 @@ def test_a_health_fault_stops_the_heat_pump_at_once_and_keeps_it_off() -> None:
         lambda: sim.is_on(HEAT_PUMP_REQUEST), 2 * REACTION, "the heat pump resumes once healthy"
     )
     assert sim.desired.source_fault is None
+
+
+def _bridge_drops_out(sim: Sim, seconds: float) -> None:
+    """Every entity the bridge owns goes unavailable for ``seconds``, as on a reconnect."""
+    for entity in (HEAT_PUMP_REQUEST, HEAT_PUMP_MODE, HEAT_PUMP_SETPOINT):
+        sim.unavailable(entity, seconds)
+    sim.set_contact(HEAT_PUMP_HEALTHY, None)
+    sim.schedule(sim.t + seconds, lambda: sim.set_contact(HEAT_PUMP_HEALTHY, True))
+
+
+def test_a_bridge_that_drops_out_never_stops_the_heat_pump() -> None:
+    sim = _house()
+    requested = _heat_basement(sim)
+    sim.run_for(600.0)
+
+    for seconds in (2.0, 120.0):
+        _bridge_drops_out(sim, seconds)
+        sim.always_for(
+            lambda: sim.is_on(HEAT_PUMP_REQUEST) and sim.is_on(BASEMENT_CEILING),
+            seconds + 600.0,
+            "the heat pump heats on through the bridge's dropout and after it",
+        )
+        assert sim.desired.reasons["source"] == "requested"
+    assert [on for t, on in sim.switched(HEAT_PUMP_REQUEST) if t > requested] == []
+    assert all(call.target == ON for call in sim.calls_to(HEAT_PUMP_REQUEST))
 
 
 def test_a_start_threshold_waits_for_enough_demand() -> None:
@@ -475,57 +464,6 @@ def test_the_fireplace_buffer_keeps_the_heat_pump_off_while_the_zones_still_heat
         lambda: sim.is_on(HEAT_PUMP_REQUEST),
         2 * REACTION,
         "the heat pump heats again once the buffer is no longer selected",
-    )
-
-
-def _running_without_load(sim: Sim) -> None:
-    """The compressor runs while the water comes back as warm as it left."""
-    sim.set_sensor(HEAT_PUMP_COMPRESSOR, 35.0)
-    sim.set_sensor(HEAT_PUMP_WATER_OUTLET, 34.0)
-    sim.set_sensor(HEAT_PUMP_WATER_INLET, 33.6)
-
-
-def test_a_heat_pump_running_without_a_load_is_released_and_held_off() -> None:
-    sim = _house()
-    requested = _heat_basement(sim)
-    sim.set_sensor(HEAT_PUMP_COMPRESSOR, 35.0)
-    sim.run_for(300.0)
-
-    _running_without_load(sim)
-    tripped = sim.run_until_true(
-        lambda: not sim.is_on(HEAT_PUMP_REQUEST),
-        NO_LOAD_DURATION + 2 * REACTION,
-        "the no-load guard releases the heat pump, within its minimum run",
-    )
-    assert tripped >= requested + 300.0 + NO_LOAD_DURATION - REACTION
-    assert sim.t < requested + MIN_ON
-    sim.set_sensor(HEAT_PUMP_COMPRESSOR, 0.0)
-    sim.always_for(
-        lambda: not sim.is_on(HEAT_PUMP_REQUEST),
-        tripped + NO_LOAD_HOLD_OFF - sim.t - REACTION,
-        "and holds it off, while the basement still calls",
-    )
-    assert sim.desired.source_no_load is not None
-    assert len(sim.desired.no_load_trips) == 1
-    assert abs(sim.desired.no_load_trips[0] - sim.world.wall(tripped)) <= 1.0
-    sim.run_until_true(
-        lambda: sim.is_on(HEAT_PUMP_REQUEST), 2 * REACTION, "the heat pump may start again then"
-    )
-
-
-def test_a_compressor_that_has_just_started_is_not_taken_for_no_load() -> None:
-    sim = _house()
-    _heat_basement(sim)
-    _running_without_load(sim)
-
-    sim.always_for(
-        lambda: sim.is_on(HEAT_PUMP_REQUEST),
-        NO_LOAD_DURATION - REACTION,
-        "the water needs time to warm after a start",
-    )
-    sim.set_sensor(HEAT_PUMP_WATER_INLET, 30.0)
-    sim.always_for(
-        lambda: sim.is_on(HEAT_PUMP_REQUEST), 3600.0, "a heat pump that delivers heat runs on"
     )
 
 

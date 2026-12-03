@@ -43,8 +43,7 @@ The grace trusts a pump that really stopped for up to a minute against a source
 that may still run. That is shorter than the default post-run, through which a
 source runs on its pumps after any release anyway, and a source keeps its own
 protection against a lost flow: a heat pump's internal pump and flow switch, a
-boiler's high limit. Where the source reports its supply and return, the
-no-load guard stops a request that moves no heat.
+boiler's high limit.
 """
 
 from __future__ import annotations
@@ -129,7 +128,6 @@ __all__ = [
     "GUARD_RELEASE",
     "HUMIDITY_RELEASE",
     "ROOM_TRIM_INTERVAL",
-    "START_WINDOW",
     "TICK",
     "AreaSensors",
     "DemandState",
@@ -184,10 +182,6 @@ SETPOINT_HYSTERESIS: Final = 0.6
 # How often the room trim is stepped while it learns, in seconds, when nothing
 # else asks for an evaluation sooner.
 ROOM_TRIM_INTERVAL: Final = 600.0
-# The window ``Source.max_starts_per_hour`` counts observed request starts in, in seconds.
-START_WINDOW: Final = 3600.0
-# The window in which the no-load guard's trips are counted for its Repair, in seconds.
-NO_LOAD_WINDOW: Final = 86400.0
 # An exercise gives up this long after its valves' travel and opening time and its
 # pump's run time: the reconciler's ``TRAVEL_GRACE``, which three calls to a valve
 # that does not respond take before its Repair.
@@ -451,8 +445,13 @@ class State:
     # Observed request transitions own minimum cycle timers, never desired changes.
     source_observed: bool | None = None
     source_observed_changed: float | None = None
-    # When the request was observed to turn on within ``START_WINDOW``, oldest first.
-    source_starts: tuple[float, ...] = ()
+    # The request was released and has not been observed off since: the release
+    # is not carried out yet, and ``_Plan.source_request`` withdraws it once its
+    # cause clears.
+    source_release_pending: bool = False
+    # That release came from losing the request switch past its grace, not from a
+    # decision on evidence, so missing information does not keep it standing.
+    source_request_lost: bool = False
     # Whether a loop called for the source at the last evaluation, and when the
     # last call was seen to end, from which ``Source.hold_after_demand`` counts.
     source_demanding: bool = False
@@ -488,13 +487,6 @@ class State:
     dhw: DhwState = DhwState()
     # The owner's heating supply choice.
     heating_supply: HeatingSupplyState = HeatingSupplyState()
-    # The no-load guard: since when the compressor runs, since when the water has
-    # stayed within its difference, until when it holds the source off, and when
-    # it tripped within ``NO_LOAD_WINDOW``.
-    compressor_since: float | None = None
-    no_load_since: float | None = None
-    no_load_until: float | None = None
-    no_load_trips: tuple[float, ...] = ()
     # The damped outdoor temperature of the heating curve, and whether the
     # heating limit keeps the source from heating.
     outdoor_damped: DampedOutdoor | None = None
@@ -524,7 +516,8 @@ class State:
             "source_changed": self.source_changed,
             "source_observed": self.source_observed,
             "source_observed_changed": self.source_observed_changed,
-            "source_starts": list(self.source_starts),
+            "source_release_pending": self.source_release_pending,
+            "source_request_lost": self.source_request_lost,
             "source_demanding": self.source_demanding,
             "source_demand_ended": self.source_demand_ended,
             "demands": {
@@ -567,10 +560,6 @@ class State:
             "exercise_ended": dict(self.exercise_ended),
             "dhw": self.dhw.to_dict(),
             "heating_supply": self.heating_supply.to_dict(),
-            "compressor_since": self.compressor_since,
-            "no_load_since": self.no_load_since,
-            "no_load_until": self.no_load_until,
-            "no_load_trips": list(self.no_load_trips),
             "outdoor_damped": None
             if self.outdoor_damped is None
             else {"value": self.outdoor_damped.value, "at": self.outdoor_damped.at},
@@ -599,7 +588,8 @@ class State:
             source_changed=_optional_float(data.get("source_changed")),
             source_observed=data.get("source_observed"),
             source_observed_changed=_optional_float(data.get("source_observed_changed")),
-            source_starts=tuple(float(value) for value in data.get("source_starts", ())),
+            source_release_pending=bool(data.get("source_release_pending", False)),
+            source_request_lost=bool(data.get("source_request_lost", False)),
             source_demanding=bool(data.get("source_demanding", False)),
             source_demand_ended=_optional_float(data.get("source_demand_ended")),
             demands={
@@ -640,10 +630,6 @@ class State:
             },
             dhw=DhwState.from_dict(data.get("dhw", {})),
             heating_supply=HeatingSupplyState.from_dict(data.get("heating_supply", {})),
-            compressor_since=_optional_float(data.get("compressor_since")),
-            no_load_since=_optional_float(data.get("no_load_since")),
-            no_load_until=_optional_float(data.get("no_load_until")),
-            no_load_trips=tuple(float(value) for value in data.get("no_load_trips", ())),
             outdoor_damped=_damped_outdoor(data.get("outdoor_damped")),
             warm_weather=bool(data.get("warm_weather", False)),
             room_trim=RoomTrimState.from_dict(data.get("room_trim", {})),
@@ -817,7 +803,8 @@ class _Evaluation:
                 source_changed=None,
                 source_observed=None,
                 source_observed_changed=None,
-                source_starts=(),
+                source_release_pending=False,
+                source_request_lost=False,
                 exercise=None,
                 overruns={},
                 ready={},
@@ -874,17 +861,6 @@ class _Evaluation:
             )
         ):
             self.source_observed_changed = self.since(plant.source.request)
-        # A start is the request observed turning on; a clock stepping backwards
-        # keeps a start that seems to lie ahead.
-        starts = [start for start in state.source_starts if start > now - START_WINDOW]
-        if (
-            self.source_observed is True
-            and state.source_observed is not True
-            and self.source_observed_changed is not None
-            and self.source_observed_changed not in starts
-        ):
-            starts.append(self.source_observed_changed)
-        self.source_starts = tuple(sorted(starts))
         self.deadlines: list[float] = sorted(riding.values())
         self.reasons: dict[str, str] = {}
         if riding:
@@ -922,7 +898,6 @@ class _Evaluation:
         self._loops_of: dict[str, list[Loop]] = {pump.slug: [] for pump in plant.pumps}
         for loop in plant.all_loops:
             self._loops_of[loop.pump].append(loop)
-        self.no_load_state = self.no_load()
 
     # Time
 
@@ -1067,13 +1042,19 @@ class _Evaluation:
         observed = self.obs.readiness.get(entity)
         return None if observed is None else observed.on
 
-    def source_fault(self) -> str | None:
-        """Why the source's health sensor forbids a request, or None while it reads healthy."""
+    def source_health(self) -> bool | None:
+        """The source's health sensor: True while it reads healthy or there is none,
+        False while it reports a fault, and None while it is unavailable or unknown."""
         source = self.plant.source
         if source is None or source.health_sensor is None:
-            return None
-        health = self.feedback(source.health_sensor)
-        if health is True:
+            return True
+        return self.feedback(source.health_sensor)
+
+    def source_fault(self) -> str | None:
+        """Why the source's health sensor forbids a start, or None while it reads healthy."""
+        source = self.plant.source
+        health = self.source_health()
+        if source is None or source.health_sensor is None or health is True:
             return None
         state = "reports a fault" if health is False else "is unavailable"
         return f"source health sensor {source.health_sensor} {state}"
@@ -1093,49 +1074,6 @@ class _Evaluation:
             self.may_pass(loop) and self.pump_may_run(self._pumps[loop.pump])
             for loop in self.plant.all_loops
         )
-
-    def no_load(self) -> tuple[float | None, float | None, float | None, tuple[float, ...]]:
-        """The no-load guard: when the compressor started, the low difference began, it holds
-        the source off until, and its trips within ``NO_LOAD_WINDOW``.
-
-        It trips once the request is on, the compressor has run for its duration,
-        and the leaving and returning water have stayed within its difference for
-        its duration too. A reading that is missing or stale never trips it.
-        """
-        state, now = self.state, self.now
-        trips = tuple(trip for trip in state.no_load_trips if trip > now - NO_LOAD_WINDOW)
-        source = self.plant.source
-        guard = None if source is None else source.no_load
-        until = state.no_load_until
-        if until is not None and self.reached(until):
-            until = None
-        if guard is None:
-            return None, None, until, trips
-
-        def fresh(entity: str) -> float | None:
-            reading = self.obs.sensors.get(entity)
-            if reading is None or reading.value is None or not isfinite(reading.value):
-                return None
-            stale = self.reached(reading.updated + GUARD_REFERENCE_MAX_AGE)
-            return None if stale else reading.value
-
-        compressor = fresh(guard.compressor_sensor)
-        running = self.source_observed is True and compressor is not None and compressor > 0
-        started = (state.compressor_since or now) if running else None
-        supply, back = fresh(guard.supply_temperature), fresh(guard.return_temperature)
-        low = (
-            running
-            and started is not None
-            and supply is not None
-            and back is not None
-            and abs(supply - back) < guard.delta
-        )
-        since = (state.no_load_since or now) if low else None
-        if started is not None and since is not None:
-            trip_at = max(started, since) + guard.duration
-            if self.reached(trip_at):
-                return None, None, now + guard.hold_off, (*trips, now)
-        return started, since, until, trips
 
     def pump_feedback(self, pump: Pump) -> tuple[str, ...]:
         return tuple(
@@ -1225,6 +1163,28 @@ class _Evaluation:
         if plant.source is not None and self.source_may_run():
             winding.add(plant.source.request)
         source_changed = now if plan.request != state.source_request else state.source_changed
+        # While Hydronicus sends the request nothing, during a handover or while it
+        # is unarmed, the request it holds on to is the one it finds, so arming or
+        # a handback takes over from there without a stop.
+        source_request = (
+            self.source_observed is True
+            if plant.source is not None and (self.handover or not self.usable(plant.source.request))
+            else plan.request
+        )
+        release_pending = (
+            plant.source is not None
+            and not source_request
+            and self.source_observed is not False
+            and (state.source_request or state.source_release_pending)
+        )
+        # A release stays lost only while the request is unusable: once it is
+        # usable again, a release the plan still makes is its own decision.
+        request_lost = (
+            release_pending
+            and plant.source is not None
+            and not self.usable(plant.source.request)
+            and (state.source_request or state.source_request_lost)
+        )
         next_state = State(
             live=live,
             dry_run=self.proposing,
@@ -1234,20 +1194,12 @@ class _Evaluation:
             last_mode=plan.label,
             flowing=flowing,
             flow_ended=flow_ended,
-            # While Hydronicus sends the request nothing, during a handover or
-            # while it is unarmed, the request it holds on to is the one it
-            # finds, so arming or a handback takes over from there without a stop.
-            source_request=(
-                self.source_observed is True
-                if self.handover or not self.usable(plant.source.request)
-                else plan.request
-            )
-            if plant.source is not None
-            else plan.request,
+            source_request=source_request,
             source_changed=source_changed,
             source_observed=self.source_observed,
             source_observed_changed=self.source_observed_changed,
-            source_starts=self.source_starts,
+            source_release_pending=release_pending,
+            source_request_lost=request_lost,
             source_demanding=plan.calling,
             source_demand_ended=plan.demand_ended,
             demands=demand_states,
@@ -1270,10 +1222,6 @@ class _Evaluation:
                 if plan.heating_target is None
                 else plan.heating_target,
             ),
-            compressor_since=self.no_load_state[0],
-            no_load_since=self.no_load_state[1],
-            no_load_until=self.no_load_state[2],
-            no_load_trips=self.no_load_state[3],
             outdoor_damped=state.outdoor_damped if self.outdoor is None else self.outdoor.damped,
             warm_weather=self.warm,
             room_trim=state.room_trim if self.trim is None else self.trim.state,
@@ -1299,8 +1247,6 @@ class _Evaluation:
             dhw_reason=None if dhw is None else dhw.reason,
             dhw_events=() if dhw is None else dhw.events,
             source_inhibited=self.inhibited,
-            source_no_load=self.no_load_reason(),
-            no_load_trips=self.no_load_state[3],
             heating_curve=self.heating_curve(),
             heating_supply=self.heating,
             sensor_fallback=tuple(self.sensor_fallbacks),
@@ -1438,12 +1384,7 @@ class _Evaluation:
             dhw.boost_until is not None and dhw.boost_until > self.now
         ):
             return "hot water has the source"
-        if (
-            self.handover
-            or self.inhibited is not None
-            or self.no_load_state[2] is not None
-            or self.warm
-        ):
+        if self.handover or self.inhibited is not None or self.warm:
             return "the heating request is held off"
         away = self.obs.away
         if away is not None and (away.until is None or not self.reached(away.until)):
@@ -1499,16 +1440,6 @@ class _Evaluation:
             room_shift=0.0 if self.trim is None else self.trim.total,
             curve=self.curve_value(),
             trim=self.trim,
-        )
-
-    def no_load_reason(self) -> str | None:
-        """Why the no-load guard holds the source off, or None while it does not."""
-        source, until = self.plant.source, self.no_load_state[2]
-        if source is None or source.no_load is None or until is None:
-            return None
-        return (
-            f"the source ran with its water within {source.no_load.delta:g} K, "
-            "so its heat had nowhere to go"
         )
 
     def dhw(self) -> DhwResult | None:
@@ -2182,6 +2113,17 @@ class _Plan:
         self.plant = ev.plant
         self.request = False
         self.overruns: dict[str, float] = {}
+        source = ev.plant.source
+        # Hydronicus requests the source, or lost its request switch for a while
+        # and sees it on again: a source it runs. Missing information never stops
+        # it, it only gates a start. A release decided on evidence stands until
+        # that evidence reads good again, so it is no source that runs.
+        self.running = source is not None and (
+            ev.state.source_request
+            or (ev.state.source_request_lost and ev.surely_on(source.request))
+        )
+        # The inputs that are unavailable or unknown while the source runs on.
+        self.unknown: set[str] = set()
 
     def outputs(self) -> dict[str, OutputTarget]:
         ev, plant = self.ev, self.plant
@@ -2223,6 +2165,11 @@ class _Plan:
             else None
         )
         self.request = self.source_request()
+        if self.request and self.unknown:
+            ev.reasons["source_unknown"] = (
+                f"{', '.join(sorted(self.unknown))} unavailable, the running source "
+                "runs on and starts again only once they report"
+            )
         held = self.hold_for_source()
 
         outputs: dict[str, OutputTarget] = {}
@@ -2323,9 +2270,8 @@ class _Plan:
             or self.mode is not Mode.HEAT
             or not ev.state.source_request
             or (until := self.sink_until()) is None
-            or ev.source_fault() is not None
+            or ev.source_health() is False
             or ev.inhibited is not None
-            or ev.no_load_state[2] is not None
             or any(loop.runs.kind is not RunKind.WITH_SOURCE for loop in self.wanted)
             or ev.reached(until)
         ):
@@ -2557,13 +2503,7 @@ class _Plan:
         if self.mode is Mode.HEAT and heating.source_curve:
             ev.reasons["source_supply"] = "kept by the source's own weather curve"
             return None
-        if (
-            source.mode is not None
-            and not satisfies(
-                ev.obs.outputs.get(source.mode.entity),
-                OptionTarget(source.mode.option(self.mode) or ""),
-            )
-        ) or not self.mode_switches_set():
+        if not self.mode_select_set() or not self.mode_switches_set():
             # Its range and whether the source takes it may follow the mode, so
             # the setpoint waits for the select and the mode switches.
             ev.reasons["source_supply"] = "waiting for the source mode"
@@ -2697,19 +2637,42 @@ class _Plan:
             and self.weather_curve_off()
         )
 
+    def shown(self, entity: str, target: OutputTarget) -> bool:
+        """The source output shows ``target`` with no call on its way.
+
+        While the source runs, one that is unavailable or unknown with no call on
+        its way counts as showing what it showed, and is noted as unknown: a
+        select or switch that reports another state, or a write still pending,
+        is evidence, and missing information is not.
+        """
+        ev = self.ev
+        observed = ev.obs.outputs.get(entity)
+        if ev.pending(entity) is not None:
+            return False
+        if satisfies(observed, target):
+            return True
+        if self.running and (observed is None or value_of(observed) is None):
+            self.unknown.add(entity)
+            return True
+        return False
+
+    def mode_select_set(self) -> bool:
+        """The mode select shows the mode's option with no call on its way, or there is none."""
+        source = self.plant.source
+        if source is None or source.mode is None:
+            return True
+        return self.shown(source.mode.entity, OptionTarget(source.mode.option(self.mode) or ""))
+
     def mode_switches_set(self) -> bool:
         """Every switch that follows the mode shows the mode's state, with no call on its way."""
-        ev, source = self.ev, self.plant.source
+        source = self.plant.source
         if source is None:
             return True
-        for switch in source.mode_switches:
-            on = switch.on(self.mode)
-            if on is not None and (
-                not satisfies(ev.obs.outputs.get(switch.entity), SwitchTarget(on))
-                or ev.pending(switch.entity) is not None
-            ):
-                return False
-        return True
+        return all(
+            self.shown(switch.entity, SwitchTarget(on))
+            for switch in source.mode_switches
+            if (on := switch.on(self.mode)) is not None
+        )
 
     def source_request(self) -> bool:
         ev, source = self.ev, self.plant.source
@@ -2723,18 +2686,17 @@ class _Plan:
             reasons["source"] = "off"
             return False
         if (fault := ev.source_fault()) is not None:
-            reasons["source"] = fault
-            return False
+            if not self.running or ev.source_health() is False:
+                reasons["source"] = fault
+                return False
+            assert source.health_sensor is not None
+            self.unknown.add(source.health_sensor)
         if ev.inhibited is not None:
             reasons["source"] = ev.inhibited
             return False
         if self.mode is Mode.HEAT and ev.warm and not ev.frost and not ev.state.source_request:
             # A source already running is released below, after its minimum on time.
             reasons["source"] = ev.warm_reason()
-            return False
-        if (until := ev.no_load_state[2]) is not None:
-            ev.hold("source", HoldKind.NO_LOAD, until)
-            reasons["source"] = f"held off: {ev.no_load_reason()}"
             return False
         driven = [pump for pump in self.plant.pumps if pump.driven_by_source]
         proofs = [entity for pump in driven for entity in ev.pump_feedback(pump)]
@@ -2783,15 +2745,22 @@ class _Plan:
                     or observed.value >= self.supply_target.value - self.supply_target.tolerance
                 )
             )
-            if not ev.usable(entity) or not (confirmed or adjusting):
+            # A setpoint that is unavailable only gates a heating start; cooling
+            # keeps its whole lower bound, since condensation is a damage risk.
+            unknown = (
+                self.running
+                and self.mode is Mode.HEAT
+                and entity in ev.obs.armed
+                and (observed is None or value_of(observed) is None)
+            )
+            if unknown:
+                self.unknown.add(entity)
+            elif not ev.usable(entity) or not (confirmed or adjusting):
                 reasons["source"] = "waiting for the source supply temperature"
                 return False
-        if source.mode is not None:
-            target = OptionTarget(source.mode.option(self.mode) or "")
-            select = source.mode.entity
-            if not satisfies(ev.obs.outputs.get(select), target) or ev.pending(select):
-                reasons["source"] = "waiting for the source mode"
-                return False
+        if not self.mode_select_set():
+            reasons["source"] = "waiting for the source mode"
+            return False
         if not self.mode_switches_set():
             reasons["source"] = "waiting for the source's mode switches"
             return False
@@ -2872,6 +2841,12 @@ class _Plan:
         if not demanded:
             reasons["source"] = ev.warm_reason() if warm else "no ready loop calls"
             return False
+        if state.source_release_pending and ev.surely_on(source.request):
+            # The release was never carried out and its cause has cleared: the
+            # source runs on, a continuation rather than a start, so neither the
+            # start threshold nor the minimum off time applies.
+            reasons["source"] = "requested"
+            return True
         if source.start_threshold is not None:
             weight = sum(loop.weight for loop in self.wanted if self.calls_source(loop))
             if weight < source.start_threshold:
@@ -2888,15 +2863,6 @@ class _Plan:
             and ev.held("source", HoldKind.MIN_OFF, ev.source_observed_changed + source.min_off)
         ):
             reasons["source"] = "held off for its minimum off time"
-            return False
-        limit = source.max_starts_per_hour
-        starts = ev.source_starts
-        if (
-            limit is not None
-            and len(starts) >= limit
-            and ev.held("source", HoldKind.MAX_STARTS, starts[len(starts) - limit] + START_WINDOW)
-        ):
-            reasons["source"] = f"held off: {len(starts)} starts within the last hour"
             return False
         reasons["source"] = "requested"
         return True

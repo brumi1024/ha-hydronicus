@@ -517,28 +517,6 @@ class Dhw:
 
 
 @dataclass(frozen=True, slots=True)
-class NoLoadGuard:
-    """Releases a source whose compressor runs while its water barely changes temperature.
-
-    A heat pump whose leaving and returning water stay within ``delta`` of each
-    other while its compressor runs has nowhere to put its heat: another source
-    supplies the zones, every valve is closed, a pump failed, or air blocks the
-    flow. The request is then released and held off for ``hold_off``.
-    """
-
-    supply_temperature: str
-    return_temperature: str
-    # A numeric sensor, such as the compressor frequency, that reads above zero
-    # while the compressor runs.
-    compressor_sensor: str
-    delta: float = 1.0
-    # How long the compressor must have run, and the water stayed within
-    # ``delta``, before the guard trips, in seconds.
-    duration: float = 600.0
-    hold_off: float = 1800.0
-
-
-@dataclass(frozen=True, slots=True)
 class Source:
     """The generator Hydronicus asks for heat or cooling; at most one per Plant."""
 
@@ -556,8 +534,6 @@ class Source:
     warm_up: WarmUp = WarmUp()
     # Seconds after a request turns on for independent running and flow proof.
     feedback_timeout: float = 300.0
-    # The most observed request starts within any hour; None turns the limit off.
-    max_starts_per_hour: int | None = None
     # Heating loops held open while the request is held for its minimum on time
     # after demand ended, so the source keeps a sink until its run may end.
     heat_sink_loops: tuple[LoopRef, ...] = ()
@@ -587,7 +563,6 @@ class Source:
     # the zones, such as a fireplace's buffer: the request is then released at
     # once and stays off, while the zones go on circulating. No fault, no Repair.
     inhibit_sensor: str | None = None
-    no_load: NoLoadGuard | None = None
     # A numeric sensor that reads above zero while the compressor runs, such as
     # its frequency, for the compressor's starts and cycle length diagnostics.
     compressor_sensor: str | None = None
@@ -1001,8 +976,6 @@ class HoldKind(StrEnum):
     MIN_OFF = "min_off"
     POST_RUN = "post_run"
     FEEDBACK = "feedback"
-    MAX_STARTS = "max_starts"
-    NO_LOAD = "no_load"
     MODE_DWELL = "mode_dwell"
     WINDOW_OPEN_DELAY = "window_open_delay"
     WINDOW_CLOSE_DELAY = "window_close_delay"
@@ -1088,11 +1061,8 @@ class Desired:
     dhw: DhwState | None = None
     dhw_reason: str | None = None
     dhw_events: tuple[str, ...] = ()
-    # Why the source is kept off for another source or a missing load, if it is.
+    # Why the source is kept off for another source, if it is.
     source_inhibited: str | None = None
-    source_no_load: str | None = None
-    # When the no-load guard tripped within the last day, oldest first.
-    no_load_trips: tuple[float, ...] = ()
     # The zones that a sensor fallback serves now, whether it heats them or not.
     sensor_fallback: tuple[str, ...] = ()
     # The heating curve's inputs, while the supply control reads an outdoor sensor.

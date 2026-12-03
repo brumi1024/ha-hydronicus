@@ -108,9 +108,18 @@ The source is reached only through generic entities, so Hydronicus does not know
   Every heating target stays within the heating minimum, which defaults to the supply's minimum, and the maximum, so one supply can cover a heat pump that takes, say, 25 to 50 °C in heating and 16 to 22 °C in cooling.
   Cooling always uses Hydronicus's target, raised to stay above the dew point, with the heat pump's curve off;
 - optional **DHW** switch and target, owned by Hydronicus, with boosts, a schedule, and a disinfection cycle proven by the tank sensor;
-- optional feedback: running, health, handover, inhibit, and compressor sensors, a no-load guard, and a minimum interval between writes.
+- optional feedback: running, health, handover, inhibit, and compressor sensors, and a minimum interval between writes.
 
-The source keeps minimum on and off times from observed request transitions, may limit its starts per hour, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
+The source keeps minimum on and off times from observed request transitions, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
+
+A source that Hydronicus requests is released only on positive evidence, never for missing information.
+A health sensor that reports a fault, a mode select that shows another option, a mode switch in the wrong state, and a write still on its way release it at once.
+A health sensor, a mode select, a mode switch, or a heating supply number that is unavailable or unknown only keeps a source at rest from starting; one that runs goes on, and the status names the missing input until it reports.
+What protects against damage still fails closed: in cooling an unavailable supply number releases the request, since cooling keeps its whole lower bound, and the condensation guards block on any missing input.
+A release that is not carried out yet, with the request still seen on, is withdrawn once its cause clears: that is a continuation, not a start, so the minimum off time and the start threshold do not apply and the minimum on time keeps counting from the real start.
+A cause that goes missing has not cleared: a release decided on evidence, such as a health fault or a select that showed another option, stands while that input is unavailable or unknown, and the request is still asked to turn off until the input reads good again.
+Only a release that came from losing the request switch past its grace is withdrawn while other inputs are still missing, since Hydronicus then decided nothing.
+Once the request is seen off, the minimum off time applies as always.
 
 ## Adapters
 
@@ -128,7 +137,7 @@ The contract an adapter meets is the source binding of the plant file:
 | `number` supply | The water supply target, in °C. |
 | `switch` and `number` DHW | Hot water on or off, and its target. |
 | `binary_sensor` health and handover | Whether the adapter reaches the heat pump, and whether the heat pump runs on its own controller. |
-| `sensor` temperatures and compressor | Supply, return, tank, and compressor frequency, for feedback and the no-load guard. |
+| `sensor` temperatures and compressor | Supply, return, tank, and compressor frequency, for feedback and diagnostics. |
 
 An adapter should report state at least once a minute, refuse writes it cannot verify, protect the heat pump's memory from excessive writes, and hand control back to the heat pump's own controller when Home Assistant goes quiet.
 [The Midea Shelly Modbus adapter](../adapters/midea-shelly-modbus/) is the first one.
@@ -139,6 +148,7 @@ A service call that returns is not a confirmation; only the output's state in Ho
 Until an output shows the result, Hydronicus assumes the worst: a pump asked to stop may still run, so its last open loop stays open.
 An unconfirmed call is modeled as possibly acting until its 10-second timeout, and is retried with backoff up to every 5 minutes; after three attempts a Repair names the output and the Plant's status reads `degraded`.
 A valve, a switched pump, or the source request that goes unavailable keeps its last known state for 60 seconds, counted from when it went, so a device whose connection drops for a second neither closes a loop's path nor releases the source; past that it is unavailable, and every rule that fails closed on it applies.
+The source's other inputs get no such grace and need none: missing information never stops a source that runs, as [the source](#the-source) describes.
 
 Hydronicus commands an output only while it is **armed** and **Control equipment** is on.
 A new Plant has nothing armed and control off, and runs in **Dry run**: it sends nothing, records each command it would send as proposed, and treats the proposal as followed, so the sequence advances just as it would for real.

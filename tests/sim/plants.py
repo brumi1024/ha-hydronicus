@@ -195,7 +195,6 @@ source:
   post_run: 0
   min_on: 1500
   min_off: 720
-  max_starts_per_hour: 3
   heat_sink_loops: [living_area.floor, living_area.ceiling, basement.ceiling, bedroom_area.ceiling]
   hold_after_demand: 14400
   heat_sink_overshoot: 0.5
@@ -203,10 +202,6 @@ source:
   handover_sensor: binary_sensor.midea_heat_pump_handover_to_controller
   write_interval: 300
   inhibit_sensor: input_boolean.home_fireplace_heating
-  no_load:
-    supply_temperature: sensor.midea_heat_pump_water_outlet
-    return_temperature: sensor.midea_heat_pump_water_inlet
-    compressor_sensor: sensor.midea_heat_pump_compressor_frequency
   compressor_sensor: sensor.midea_heat_pump_compressor_frequency
   supply:
     entity: number.midea_heat_pump_zone_1_water_setpoint

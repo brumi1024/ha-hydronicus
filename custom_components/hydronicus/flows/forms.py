@@ -74,7 +74,6 @@ PLANT_FIELDS: Final = {
     "source.running_sensor": "running_sensor",
     "source.feedback_timeout": "timing",
     "source.supply": "supply",
-    "source.max_starts_per_hour": "cycling",
     "source.start_threshold": "cycling",
     "source.heat_sink_loops": "cycling",
     "source.hold_after_demand": "cycling",
@@ -404,11 +403,6 @@ def cycling_schema(
         ),
         optional("handover_sensor", values): entity(
             hass, "binary_sensor", shown=_list([values.get("handover_sensor")])
-        ),
-        optional("max_starts_per_hour", values): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=1, max=60, step=1, mode=selector.NumberSelectorMode.BOX
-            )
         ),
         optional("start_threshold", values): number(low=0.1),
     }

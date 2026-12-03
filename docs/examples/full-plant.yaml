@@ -46,12 +46,11 @@ source:
   min_off: 600                               # shortest request off time, keep above write_interval (default 600)
   running_sensor: binary_sensor.heat_pump_running   # reports whether the source actually runs
   feedback_timeout: 300                      # time for running/flow feedback to confirm a start (default 300)
-  max_starts_per_hour: 3                     # most request starts in any hour, whole number (default no limit)
   start_threshold: 1                         # total loop weight needed before the request starts (default none)
   heat_sink_loops: [living_room.floor]       # heating loops that take surplus heat while the request is held
   hold_after_demand: 14400                   # keep heating into heat_sink_loops after the last call; needs heat_sink_loops
   heat_sink_overshoot: 1                     # a heat sink takes heat while its zone is below target + this (default 1)
-  health_sensor: binary_sensor.heat_pump_link_healthy   # off, unknown, or unavailable releases the request
+  health_sensor: binary_sensor.heat_pump_link_healthy   # off releases the request; unknown or unavailable only blocks a start
   handover_sensor: binary_sensor.heat_pump_local_control   # on while something else controls the source; needs heat_sink_loops
   write_interval: 60                         # fewest seconds between writes to one source output (default none)
   inhibit_sensor: binary_sensor.fireplace_supplies_zones   # on while another source supplies the zones; releases the request
@@ -106,15 +105,6 @@ source:
       hold: 1800                             # tank must hold the temperature this long, 60-7200 (default 1800)
       timeout: 10800                         # give up after this, 1800-43200 and >= hold + 600 (default 10800)
       window: schedule.night                 # only start during this schedule's on periods (default any time)
-
-  # No-load guard: releases the request when the water carries no heat.
-  no_load:
-    supply_temperature: sensor.heat_pump_leaving_water_temperature   # required; leaving water sensor
-    return_temperature: sensor.heat_pump_return_water_temperature    # required; returning water sensor
-    compressor_sensor: sensor.heat_pump_compressor_frequency         # required; above zero while it runs
-    delta: 1                                 # K under which the water carries no heat (default 1)
-    duration: 600                            # compressor run and low delta before tripping (default 600)
-    hold_off: 1800                           # request stays off this long after a trip (default 1800)
 
 # Pumps: each has either `switch` or `driven_by: source`, never both.
 pumps:
