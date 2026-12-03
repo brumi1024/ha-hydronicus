@@ -25,7 +25,11 @@ from custom_components.hydronicus.core.model import (
 )
 from custom_components.hydronicus.core.plant_file import validate_plant
 from custom_components.hydronicus.core.reconcile import BACKOFF_MAX
-from custom_components.hydronicus.core.step import RIDE_THROUGH, DigitalThermostatState
+from custom_components.hydronicus.core.step import (
+    CONTROL_GRACE,
+    RIDE_THROUGH,
+    DigitalThermostatState,
+)
 from tests.sim.harness import Sim
 from tests.sim.plants import (
     BOILER,
@@ -455,7 +459,8 @@ zones:
         sim.start()
         sim.run_for(1)
         sim.set_control(False)
-        sim.run_for(1)
+        # Past the grace of Control equipment, so the Plant reaches Dry run.
+        sim.run_for(CONTROL_GRACE + 1)
         sim.set_mode(Mode.OFF, thermostats=False)
         sim.run_for(1)
         sim.set_control(True)

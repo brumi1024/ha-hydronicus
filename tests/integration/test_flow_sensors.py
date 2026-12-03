@@ -19,6 +19,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.hydronicus import runtime as runtime_module
 from custom_components.hydronicus.const import DOMAIN
+from custom_components.hydronicus.core.step import CONTROL_GRACE
 from custom_components.hydronicus.diagnostics import async_get_config_entry_diagnostics
 from tests.integration.helpers import (
     Actuators,
@@ -96,16 +97,19 @@ async def test_the_runtime_counts_observed_flow_while_the_plant_is_live(
     await async_run(hass, freezer, 3600)
     assert value(hass, RUNTIME) == 1.5
 
-    # Turning Control equipment off stops the pump, and from then on the Plant
-    # runs in Dry run, whose proposed flow does not count.
+    # Turning Control equipment off stops the pump once its grace has passed, and
+    # from then on the Plant runs in Dry run, whose proposed flow does not count.
     await async_call(hass, "climate", "set_hvac_mode", entity_id="climate.study", hvac_mode="heat")
     await async_run(hass, freezer, 1800)
     await async_set_options(hass, entry, control=False)
+    assert actuators.shorts()[-1] == "switch.pump:on"
+    await async_advance(hass, freezer, CONTROL_GRACE, step=5)
     assert actuators.shorts()[-1] == "switch.pump:off"
     assert hass.states.get("switch.pump").state == "off"
     await async_run(hass, freezer, 3600)
     assert hass.states.get(FLOWING).state == "on", "the flowing sensor follows the proposal"
-    assert value(hass, RUNTIME) == 2.0
+    # The pump really ran through the grace, so that minute counts.
+    assert value(hass, RUNTIME) == pytest.approx(2.0 + CONTROL_GRACE / 3600, abs=0.001)
 
 
 async def test_the_sensors_refresh_every_minute_without_evaluating(

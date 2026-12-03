@@ -196,6 +196,12 @@ ROOM_TRIM_INTERVAL: Final = 600.0
 # pump's run time: the reconciler's ``TRAVEL_GRACE``, which three calls to a valve
 # that does not respond take before its Repair.
 EXERCISE_GRACE: Final = 70.0
+# How long Control equipment switched off keeps a live Plant running before its
+# off sequence starts, in seconds. The Plant goes on as under control but starts
+# no source, so switching it straight on again stops nothing: for a heat pump
+# every stop is a cold restart. Anything else that turns control off, such as an
+# invalid configuration, stops at once.
+CONTROL_GRACE: Final = 60.0
 
 ON: Final = SwitchTarget(True)
 OFF: Final = SwitchTarget(False)
@@ -253,10 +259,14 @@ class Observations:
 
     # The Plant mode the mode select requests.
     mode: Mode
-    # The Control equipment switch.
+    # Control equipment: off while its switch is, and while a Plant being
+    # replaced or an invalid configuration stops the outputs.
     control: bool
     # The output entities the owner has confirmed Hydronicus may command.
     armed: frozenset[str]
+    # Control equipment is off by its switch alone, so a live Plant's off
+    # sequence waits ``CONTROL_GRACE``.
+    switched_off: bool = False
     # Every output of ``Plant.outputs()``; a missing entity counts as unavailable.
     outputs: Mapping[str, OutputState] = field(default_factory=dict)
     # Real outputs retained when the reconciler overlays simulated Dry run states.
@@ -432,6 +442,10 @@ class State:
     # Outputs are commanded: Control equipment is on, or it was turned off and
     # the off-mode sequence has not finished. False is Dry run.
     live: bool = False
+    # When the off sequence of a live Plant whose Control equipment is off
+    # starts: ``CONTROL_GRACE`` after its switch turned off, at once for anything
+    # else. None while Control equipment is on and in Dry run.
+    off_sequence_at: float | None = None
     # Sequence history produced by a Dry run cannot authorize physical actuation.
     dry_run: bool = False
     # Handover stops actual flow and waits a whole dwell, even if Mode changes to off.
@@ -515,6 +529,7 @@ class State:
         """Return JSON-friendly data that ``from_dict`` reads back."""
         return {
             "live": self.live,
+            "off_sequence_at": self.off_sequence_at,
             "dry_run": self.dry_run,
             "commissioning": self.commissioning,
             "physical_flow_seen": self.physical_flow_seen,
@@ -587,6 +602,7 @@ class State:
         """Read persisted data; a missing key takes its initial value."""
         return cls(
             live=bool(data.get("live", False)),
+            off_sequence_at=_optional_float(data.get("off_sequence_at")),
             dry_run=bool(data.get("dry_run", False)),
             commissioning=bool(data.get("commissioning", False)),
             physical_flow_seen=bool(data.get("physical_flow_seen", False)),
@@ -772,6 +788,20 @@ def _carries_heat(plant: Plant, loop: Loop, obs: Observations, now: float) -> bo
     )
 
 
+def _off_sequence_at(obs: Observations, state: State, now: float) -> float | None:
+    """When the off sequence starts, while a live Plant's Control equipment is off.
+
+    The switch alone waits ``CONTROL_GRACE`` from when it was first seen off.
+    Anything else starts the sequence at once, and a sequence that has started
+    never waits again, even once the switch is the only thing left keeping it off.
+    """
+    if obs.control or not state.live:
+        return None
+    if state.off_sequence_at is None:
+        return now + CONTROL_GRACE if obs.switched_off else now
+    return state.off_sequence_at if obs.switched_off else min(state.off_sequence_at, now)
+
+
 def step(
     plant: Plant, observations: Observations, state: State, now: float
 ) -> tuple[State, Desired, float | None]:
@@ -818,6 +848,12 @@ class _Evaluation:
     """The stages of one ``step()``, with the caches and deadlines they share."""
 
     def __init__(self, plant: Plant, obs: Observations, state: State, now: float) -> None:
+        # Control equipment switched off keeps a live Plant under control until
+        # its off sequence starts, except that nothing starts the source.
+        self.off_sequence_at = _off_sequence_at(obs, state, now)
+        self.grace = self.off_sequence_at is not None and now < self.off_sequence_at
+        if self.grace:
+            obs = replace(obs, control=True)
         kept = {valve.entity for loop in plant.all_loops for valve in loop.valves}
         kept.update(pump.switch for pump in plant.pumps if pump.switch is not None)
         if plant.source is not None:
@@ -944,6 +980,13 @@ class _Evaluation:
             self.source_observed_changed = self.since(plant.source.request)
         self.deadlines: list[float] = sorted(riding.values())
         self.reasons: dict[str, str] = {}
+        if self.grace:
+            assert self.off_sequence_at is not None
+            self.deadlines.append(self.off_sequence_at)
+            self.reasons["control"] = (
+                f"switched off: running on for {CONTROL_GRACE:g} s, "
+                "then the off sequence; nothing starts the source"
+            )
         if riding:
             self.reasons["ride_through"] = (
                 f"{', '.join(sorted(riding))} unavailable, kept as last seen "
@@ -1268,6 +1311,7 @@ class _Evaluation:
         )
         next_state = State(
             live=live,
+            off_sequence_at=self.off_sequence_at if live else None,
             dry_run=self.proposing,
             commissioning=self.commissioning,
             physical_flow_seen=self.physical_flow_seen,
@@ -3006,6 +3050,9 @@ class _Plan:
             # threshold does not apply.
             reasons["source"] = "requested"
             return True
+        if ev.grace:
+            reasons["source"] = "not started while Control equipment is off"
+            return False
         if source.start_threshold is not None:
             weight = sum(loop.weight for loop in self.wanted if self.calls_source(loop))
             if weight < source.start_threshold:

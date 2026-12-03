@@ -1232,9 +1232,11 @@ class PlantRuntime:
         # A stopping Plant runs its off sequence, as with Control equipment off, and an
         # invalid configuration only observes.
         stopping = self.previous.stopping
+        forced = stopping is not None or self.problem is not None
         return Observations(
             mode=self.requested_mode,
-            control=self.control and stopping is None and self.problem is None,
+            control=self.control and not forced,
+            switched_off=not self.control and not forced,
             armed=self.armed if stopping is None else stopping.outputs,
             outputs=outputs,
             readiness=readiness,

@@ -168,7 +168,10 @@ Where a loop of the Plant cools, the source also needs a mode select and must ha
 Hydronicus then goes on from what it finds, as it does when an output is armed while it runs: the minimum on time counts from the source's real start, and every later decision, a release included, is the usual one.
 Cooling is never taken over.
 
-Turning **Control equipment** off stops the equipment in order and at once, without waiting for the source's minimum on time, so switching it off and straight on again stops the source and starts it anew.
+Turning **Control equipment** off keeps a live Plant running for a 60-second grace before its off sequence starts.
+In the grace the Plant goes on as under control, every guard included, but nothing starts the source, so switching it straight on again stops nothing.
+The off sequence then stops the equipment in order, without waiting for the source's minimum on time.
+Only the switch gets the grace: a configuration that is not valid, or a previous Plant that must stop, starts the off sequence at once, and an off sequence that has started never waits again.
 
 ## Lifecycle
 

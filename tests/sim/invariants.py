@@ -78,6 +78,7 @@ from custom_components.hydronicus.core.model import (
 from custom_components.hydronicus.core.reconcile import CALL_TIMEOUT, REPAIR_AFTER, TRAVEL_GRACE
 from custom_components.hydronicus.core.step import (
     CONDENSATION_MARGIN,
+    CONTROL_GRACE,
     GUARD_REFERENCE_MAX_AGE,
     RIDE_THROUGH,
     DigitalThermostatState,
@@ -157,6 +158,9 @@ class Checker:
         self.last_end: dict[Mode, float] = {}
         self.dry = False
         self.stopping = False
+        # Control equipment switched off keeps the Plant live for its grace, so
+        # Dry run begins no earlier than this.
+        self.dry_from = 0.0
         self.blocked_since: dict[LoopRef, float] = {}
         # When each output was last unarmed, unavailable, or under a call fault.
         self.impaired_at: dict[str, float] = {}
@@ -196,8 +200,8 @@ class Checker:
         if on:
             self.dry = self.stopping = False
         elif not self.dry:
-            self.stopping = not self.world.all_stopped()
-            self.dry = not self.stopping
+            self.stopping = True
+            self.dry_from = self.world.t + CONTROL_GRACE
 
     def pause(self, until: float) -> None:
         """No evaluation runs from now until ``until``, which the guard bound does not count."""
@@ -295,7 +299,12 @@ class Checker:
     # Checks after every event
 
     def check(self, t: float) -> None:
-        if not self.world.control and self.stopping and self.world.all_stopped():
+        if (
+            not self.world.control
+            and self.stopping
+            and t >= self.dry_from
+            and self.world.all_stopped()
+        ):
             self.stopping, self.dry = False, True
         self._note_impaired(t)
         self._check_flows(t)
