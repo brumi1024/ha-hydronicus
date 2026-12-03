@@ -117,6 +117,8 @@ A health sensor that reports a fault, a mode select that shows another option, a
 A health sensor, a mode select, a mode switch, or a heating supply number that is unavailable or unknown only keeps a source at rest from starting; one that runs goes on, and the status names the missing input until it reports.
 What protects against damage still fails closed: in cooling an unavailable supply number releases the request, since cooling keeps its whole lower bound, and the condensation guards block on any missing input.
 A release that is not carried out yet, with the request still seen on, is withdrawn once its cause clears: that is a continuation, not a start, so the minimum off time and the start threshold do not apply and the minimum on time keeps counting from the real start.
+A cause that goes missing has not cleared: a release decided on evidence, such as a health fault or a select that showed another option, stands while that input is unavailable or unknown, and the request is still asked to turn off until the input reads good again.
+Only a release that came from losing the request switch past its grace is withdrawn while other inputs are still missing, since Hydronicus then decided nothing.
 Once the request is seen off, the minimum off time applies as always.
 
 ## Adapters

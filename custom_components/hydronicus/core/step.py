@@ -449,6 +449,9 @@ class State:
     # is not carried out yet, and ``_Plan.source_request`` withdraws it once its
     # cause clears.
     source_release_pending: bool = False
+    # That release came from losing the request switch past its grace, not from a
+    # decision on evidence, so missing information does not keep it standing.
+    source_request_lost: bool = False
     # Whether a loop called for the source at the last evaluation, and when the
     # last call was seen to end, from which ``Source.hold_after_demand`` counts.
     source_demanding: bool = False
@@ -514,6 +517,7 @@ class State:
             "source_observed": self.source_observed,
             "source_observed_changed": self.source_observed_changed,
             "source_release_pending": self.source_release_pending,
+            "source_request_lost": self.source_request_lost,
             "source_demanding": self.source_demanding,
             "source_demand_ended": self.source_demand_ended,
             "demands": {
@@ -585,6 +589,7 @@ class State:
             source_observed=data.get("source_observed"),
             source_observed_changed=_optional_float(data.get("source_observed_changed")),
             source_release_pending=bool(data.get("source_release_pending", False)),
+            source_request_lost=bool(data.get("source_request_lost", False)),
             source_demanding=bool(data.get("source_demanding", False)),
             source_demand_ended=_optional_float(data.get("source_demand_ended")),
             demands={
@@ -799,6 +804,7 @@ class _Evaluation:
                 source_observed=None,
                 source_observed_changed=None,
                 source_release_pending=False,
+                source_request_lost=False,
                 exercise=None,
                 overruns={},
                 ready={},
@@ -1165,6 +1171,20 @@ class _Evaluation:
             if plant.source is not None and (self.handover or not self.usable(plant.source.request))
             else plan.request
         )
+        release_pending = (
+            plant.source is not None
+            and not source_request
+            and self.source_observed is not False
+            and (state.source_request or state.source_release_pending)
+        )
+        # A release stays lost only while the request is unusable: once it is
+        # usable again, a release the plan still makes is its own decision.
+        request_lost = (
+            release_pending
+            and plant.source is not None
+            and not self.usable(plant.source.request)
+            and (state.source_request or state.source_request_lost)
+        )
         next_state = State(
             live=live,
             dry_run=self.proposing,
@@ -1178,10 +1198,8 @@ class _Evaluation:
             source_changed=source_changed,
             source_observed=self.source_observed,
             source_observed_changed=self.source_observed_changed,
-            source_release_pending=plant.source is not None
-            and not source_request
-            and self.source_observed is not False
-            and (state.source_request or state.source_release_pending),
+            source_release_pending=release_pending,
+            source_request_lost=request_lost,
             source_demanding=plan.calling,
             source_demand_ended=plan.demand_ended,
             demands=demand_states,
@@ -2096,11 +2114,13 @@ class _Plan:
         self.request = False
         self.overruns: dict[str, float] = {}
         source = ev.plant.source
-        # Hydronicus requests the source, or released it and still sees it on: a
-        # source it runs. Missing information never stops it, it only gates a start.
+        # Hydronicus requests the source, or lost its request switch for a while
+        # and sees it on again: a source it runs. Missing information never stops
+        # it, it only gates a start. A release decided on evidence stands until
+        # that evidence reads good again, so it is no source that runs.
         self.running = source is not None and (
             ev.state.source_request
-            or (ev.state.source_release_pending and ev.surely_on(source.request))
+            or (ev.state.source_request_lost and ev.surely_on(source.request))
         )
         # The inputs that are unavailable or unknown while the source runs on.
         self.unknown: set[str] = set()

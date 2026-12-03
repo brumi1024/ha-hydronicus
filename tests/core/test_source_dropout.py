@@ -357,3 +357,40 @@ def test_a_withdrawn_release_records_no_start() -> None:
     assert back.source_observed is True
     assert back.source_observed_changed == SINCE
     assert back.source_request is True
+
+
+def test_a_release_on_evidence_stands_while_that_evidence_goes_missing() -> None:
+    """The bridge loses Modbus, so health reports a fault and the OFF is refused, then dies."""
+    for evidence, missing in (
+        (heating(health=False), heating(health=None)),
+        (heating(option="Cool"), heating(unavailable=(SELECT,))),
+    ):
+        state, desired, _ = step(PLANT, evidence, running(), LOST)
+        assert desired.outputs[REQUEST] == OFF
+        assert state.source_release_pending is True
+        assert state.source_request_lost is False
+        for at in (LOST + 60.0, LOST + 600.0):
+            state, desired, _ = step(PLANT, missing, state, at)
+            assert desired.source_request is False, "a cause gone missing has not cleared"
+            assert desired.outputs[REQUEST] == OFF, "the OFF is still asked for"
+            assert "source_unknown" not in desired.reasons
+            assert state.source_release_pending is True
+
+        # The evidence reads good again, the request still on: the release is withdrawn.
+        state, desired, _ = step(PLANT, heating(), state, LOST + 660.0)
+        assert desired.source_request is True
+        assert desired.reasons["source"] == "requested"
+        assert state.source_observed_changed == SINCE
+
+
+def test_a_release_decided_after_a_lost_request_returns_is_a_decision() -> None:
+    """The request comes back on after a long outage while health reports a fault."""
+    state = running()
+    for at in (LOST, LOST + 61.0, LOST + 90.0):
+        state, _, _ = step(PLANT, heating(unavailable=BRIDGE, health=None), state, at)
+    assert state.source_request_lost is True
+    state, desired, _ = step(PLANT, heating(health=False), state, LOST + 120.0)
+    assert desired.outputs[REQUEST] == OFF
+    assert state.source_request_lost is False
+    _, desired, _ = step(PLANT, heating(health=None), state, LOST + 130.0)
+    assert desired.source_request is False, "the fault's release stands while health is missing"
