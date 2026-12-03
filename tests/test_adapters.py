@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+from homeassistant.core import HomeAssistant
 
 ADAPTER = Path(__file__).parents[1] / "adapters" / "midea-shelly-modbus"
 SCAN = ADAPTER / "modbus-scan.shelly.js"
@@ -122,17 +125,21 @@ console.log(JSON.stringify(results));
 """
 
 
-def test_the_bridge_holds_each_setting_to_its_daily_write_budget(tmp_path: Path) -> None:
+def run_node(tmp_path: Path, harness: str) -> Any:
+    """Runs a harness against the bridge in Node and returns what it printed as JSON."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("the bridge's behavior runs in Node")
-    harness = tmp_path / "harness.js"
-    harness.write_text(HARNESS, encoding="utf-8")
-
+    script = tmp_path / "harness.js"
+    script.write_text(harness, encoding="utf-8")
     output = subprocess.run(
-        [node, str(harness), str(BRIDGE)], capture_output=True, text=True, check=True
+        [node, str(script), str(BRIDGE)], capture_output=True, text=True, check=True
     ).stdout
-    results = json.loads(output)
+    return json.loads(output)
+
+
+def test_the_bridge_holds_each_setting_to_its_daily_write_budget(tmp_path: Path) -> None:
+    results = run_node(tmp_path, HARNESS)
 
     assert results["spent"].startswith("daily write budget of 50 used for ")
     assert results["offExempt"] is None
@@ -141,10 +148,10 @@ def test_the_bridge_holds_each_setting_to_its_daily_write_budget(tmp_path: Path)
     assert results["afterReboot"].startswith("daily write budget of 50 used for 1434 min")
 
 
-# Drives one request at a time through the bridge's write steps: the fresh
-# read is answered with the register as it stands, and every Modbus call and
-# report is recorded. The window is 30 s from the last write of a setting.
-HOLD_HARNESS = r"""
+# Drives one request at a time through every write step: the fresh read is
+# answered with the register as it stands, the write goes into the register,
+# and the read-back answers with it. Every Modbus call and report is recorded.
+WRITE_HARNESS = r"""
 const fs = require('fs');
 const vm = require('vm');
 const source = fs.readFileSync(process.argv[2], 'utf8')
@@ -161,7 +168,7 @@ const context = {
     getComponentStatus: () => ({ uptime: uptime / 1000 }),
     getComponentConfig: () => ({ topic_prefix: 'shelly' }),
     getDeviceInfo: () => ({ id: 'shelly', model: 'Pro 3EM' }),
-    call: (method) => { calls.push(method); },
+    call: (method, params) => { calls.push({ method, params: { ...params } }); },
   },
   Script: { storage: { getItem: () => null, setItem: () => {} } },
   MQTT: {
@@ -173,65 +180,109 @@ const context = {
 vm.createContext(context);
 vm.runInContext(source, context);
 const run = (code) => vm.runInContext(code, context);
-run('state.healthy = true; raw[0] = 2; raw[5] = 4096;');
-// One request: queued, started, its fresh read answered; returns its report.
+run('state.healthy = true; raw[0] = 2; raw[4] = 50; raw[5] = 4096;');
+// One request, from the queue to its report.
 function request(name, value) {
   calls.length = 0;
   run(`state.queue = [{ name: '${name}', value: ${value} }]; nextJob();`);
   run(`afterFreshRead({ values: [raw[SETTINGS['${name}'].reg]] }, null);`);
-  return {
-    report: reports[reports.length - 1],
-    wrote: calls.includes('MbRtuClient.WriteSingleRegister'),
-  };
+  const write = calls.find((call) => call.method === 'MbRtuClient.WriteSingleRegister');
+  if (write) {
+    run(`afterWrite({}, null); afterReadBack({ values: [${write.params.value}] }, null);`);
+  }
+  return { reason: reports[reports.length - 1].reason, wrote: write !== undefined };
 }
 const results = {};
 results.first = request('curve_enabled', false);
-run("rememberWrite('curve_enabled'); state.job = null;");
-uptime += 5000;
-results.early = request('curve_enabled', false);
-results.heldAfterEarly = run('JSON.stringify(state.held)');
-uptime += 5000;
-results.backToCurrent = request('curve_enabled', true);
-results.heldAfterBack = run('JSON.stringify(state.held)');
-request('curve_enabled', false);
-uptime += 25000;
-run('releaseHeld()');
-results.released = run('JSON.stringify(state.queue)');
-results.heldAfterRelease = run('JSON.stringify(state.held)');
-run("rememberWrite('heating'); state.queue = [];");
+uptime += 1000;
+results.second = request('curve_enabled', true);
+uptime += 1000;
+results.again = request('curve_enabled', true);
+run('state.budget.t5s = { start: ' + uptime + ', count: CONFIG.dailyWriteBudget };');
+results.spent = request('t5s', 49);
+run('state.budget.heating = { start: ' + uptime + ', count: CONFIG.dailyWriteBudget };');
 results.heatingOff = request('heating', false);
-run("state.job = null; rememberWrite('t5s'); raw[4] = 50;");
-request('t5s', 49);
-run('handOver()');
-results.heldAfterHandover = run('JSON.stringify(state.held)');
+results.reports = reports.map((report) => report.reason);
 console.log(JSON.stringify(results));
 """
 
 
-def test_the_bridge_holds_a_quick_change_and_writes_the_latest_once_its_window_ends(
+def test_the_bridge_writes_a_request_at_once_and_still_refuses_unchanged_and_over_budget(
     tmp_path: Path,
 ) -> None:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("the bridge's behavior runs in Node")
-    harness = tmp_path / "hold.js"
-    harness.write_text(HOLD_HARNESS, encoding="utf-8")
+    results = run_node(tmp_path, WRITE_HARNESS)
 
-    output = subprocess.run(
-        [node, str(harness), str(BRIDGE)], capture_output=True, text=True, check=True
-    ).stdout
-    results = json.loads(output)
+    assert results["first"] == {"reason": "written", "wrote": True}
+    assert results["second"] == {"reason": "written", "wrote": True}, (
+        "one second after the last write"
+    )
+    assert results["again"] == {"reason": "unchanged", "wrote": False}
+    assert not results["spent"]["wrote"]
+    assert results["spent"]["reason"].startswith("daily write budget of 50 used for ")
+    assert results["heatingOff"] == {"reason": "written", "wrote": True}
+    assert not any("held" in reason for reason in results["reports"])
+    source = BRIDGE.read_text(encoding="utf-8")
+    assert "minWriteIntervalMs" not in source
+    assert "held for" not in source
+    assert "state.held" not in source
 
-    assert results["first"]["wrote"], "nothing written before: no window"
-    assert not results["early"]["wrote"]
-    assert results["early"]["report"]["reason"] == "held for 25 s"
-    assert json.loads(results["heldAfterEarly"]) == [{"name": "curve_enabled", "value": False}]
-    assert results["backToCurrent"]["report"]["reason"] == "unchanged"
-    assert json.loads(results["heldAfterBack"]) == [], "a newer request replaces the held one"
-    assert json.loads(results["released"]) == [{"name": "curve_enabled", "value": False}]
-    assert json.loads(results["heldAfterRelease"]) == []
-    assert results["heatingOff"]["wrote"], "turning heating off never waits"
-    assert json.loads(results["heldAfterHandover"]) == []
+
+# Runs poll cycles every few seconds for ten minutes, first with Modbus healthy
+# and then failing, and records when the health and the state are published.
+PUBLISH_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+let uptime = 1000;
+const sent = [];
+const context = {
+  print: () => {},
+  JSON, Math, Number, Object,
+  Shelly: {
+    getComponentStatus: () => ({ uptime: uptime / 1000 }),
+    getComponentConfig: () => ({ topic_prefix: 'shelly' }),
+    getDeviceInfo: () => ({ id: 'shelly', model: 'Pro 3EM' }),
+    call: () => {},
+  },
+  Script: { storage: { getItem: () => null, setItem: () => {} } },
+  MQTT: {
+    setConnectHandler: () => {}, subscribe: () => {},
+    publish: (topic, message) => { sent.push({ topic, message, at: uptime }); },
+    isConnected: () => true,
+  },
+  Timer: { set: () => 1, clear: () => {} },
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context);
+const run = (code) => vm.runInContext(code, context);
+run('raw[0] = 2; raw[101] = 0;');
+sent.length = 0;
+const start = uptime;
+for (let i = 0; i < 2 * 600 / 7; i++) {
+  run(i < 600 / 7 ? 'state.ok = true; endCycle();' : 'state.ok = false; endCycle();');
+  uptime += 7000;
+}
+console.log(JSON.stringify({
+  start,
+  end: uptime,
+  republishMs: run('CONFIG.republishMs'),
+  pollMs: run('CONFIG.pollMs'),
+  sent: sent.filter((m) => !m.topic.startsWith('homeassistant/')),
+}));
+"""
+
+
+def test_the_bridge_republishes_its_health_while_nothing_changes(tmp_path: Path) -> None:
+    results = run_node(tmp_path, PUBLISH_HARNESS)
+    period = results["republishMs"] + results["pollMs"]
+
+    health = [m for m in results["sent"] if m["topic"] == "hydronicus/midea/modbus_healthy"]
+    assert [m["message"] for m in health[:2]] == ["ON", "ON"]
+    assert health[-1]["message"] == "OFF"
+    times = [results["start"], *(m["at"] for m in health), results["end"]]
+    assert max(b - a for a, b in zip(times, times[1:], strict=False)) <= period
+    healthy_state = [m["at"] for m in results["sent"] if m["topic"] == "hydronicus/midea/state"]
+    gaps = [b - a for a, b in zip(healthy_state, healthy_state[1:], strict=False)]
+    assert healthy_state and max(gaps) <= period
 
 
 # Announces every entity and records each discovery config the bridge publishes.
@@ -267,17 +318,14 @@ console.log(JSON.stringify(configs));
 """
 
 
-def test_the_bridge_forces_an_update_of_every_reading_hydronicus_ages(tmp_path: Path) -> None:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("the bridge's behavior runs in Node")
-    harness = tmp_path / "discovery.js"
-    harness.write_text(DISCOVERY_HARNESS, encoding="utf-8")
+def announced(tmp_path: Path) -> dict[str, dict[str, Any]]:
+    """Every discovery config the bridge announces, by topic."""
+    configs: dict[str, dict[str, Any]] = run_node(tmp_path, DISCOVERY_HARNESS)
+    return configs
 
-    output = subprocess.run(
-        [node, str(harness), str(BRIDGE)], capture_output=True, text=True, check=True
-    ).stdout
-    configs = json.loads(output)
+
+def test_the_bridge_forces_an_update_of_every_reading_hydronicus_ages(tmp_path: Path) -> None:
+    configs = announced(tmp_path)
 
     outdoor = configs["homeassistant/sensor/shelly_midea/t4/config"]
     assert outdoor["retain"], "a retained config reaches Home Assistant after its restart"
@@ -288,3 +336,64 @@ def test_the_bridge_forces_an_update_of_every_reading_hydronicus_ages(tmp_path: 
         topic.split("/")[3] for topic, sent in configs.items() if sent["config"].get("force_update")
     }
     assert forced == {"tw_in", "tw_out", "t4", "compressor_hz"}
+
+
+def test_no_entity_follows_the_shellys_own_mqtt_connection(tmp_path: Path) -> None:
+    configs = announced(tmp_path)
+
+    assert configs
+    assert not [topic for topic, sent in configs.items() if "availability" in sent["config"]]
+    assert not [
+        topic
+        for topic, sent in configs.items()
+        if any(key.startswith("avty") or key.startswith("availability") for key in sent["config"])
+    ]
+
+
+def test_the_health_and_the_readings_expire_after_three_republish_periods(
+    tmp_path: Path,
+) -> None:
+    configs = announced(tmp_path)
+    republish_ms = re.search(r"republishMs: (\d+)", BRIDGE.read_text(encoding="utf-8"))
+    assert republish_ms is not None
+
+    expiring = {}
+    for topic, sent in configs.items():
+        _, component, _, object_id, _ = topic.split("/")
+        if "expire_after" in sent["config"]:
+            assert component in {"sensor", "binary_sensor"}, topic
+            expiring[object_id] = sent["config"]["expire_after"]
+    readings = {
+        topic.split("/")[3]
+        for topic, sent in configs.items()
+        if sent["config"]["state_topic"] == "hydronicus/midea/state"
+        and topic.split("/")[1] in {"sensor", "binary_sensor"}
+    }
+    assert set(expiring) == readings | {"modbus_healthy"}
+    assert {"tw_in", "t4", "compressor_hz", "activity", "internal_pump"} <= readings
+    assert "handover" not in expiring, "a handover outlasts the bridge"
+    assert "write_result" not in expiring, "the last write is an event, not a reading"
+    assert set(expiring.values()) == {3 * int(republish_ms.group(1)) // 1000}
+
+
+PLATFORMS = ("sensor", "binary_sensor", "switch", "select", "number")
+
+
+async def test_home_assistant_accepts_every_key_of_every_discovery_config(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    configs = announced(tmp_path)
+    schemas = {
+        platform: importlib.import_module(
+            f"homeassistant.components.mqtt.{platform}"
+        ).DISCOVERY_SCHEMA
+        for platform in PLATFORMS
+    }
+
+    for topic, sent in configs.items():
+        component = topic.split("/")[1]
+        # A discovery schema drops a key it does not know, so every key sent
+        # must still be there once it is validated.
+        validated = schemas[component](dict(sent["config"]))
+        assert set(sent["config"]) <= set(validated), topic
+        assert set(sent["config"]["device"]) <= set(validated["device"]), topic

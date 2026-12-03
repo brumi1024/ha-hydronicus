@@ -54,17 +54,35 @@ The community map for newer Midea units and Shelly's own Midea guide already dis
 ## Phase 2: the bridge
 
 `midea-bridge.shelly.js` replaces the scan once the register map is confirmed.
-It polls the heat pump every 10 seconds, publishes its values to Home Assistant over MQTT with discovery, at least once a minute even when nothing changed so that a steady temperature stays fresh, and executes write requests from Home Assistant.
+It polls the heat pump every 10 seconds, publishes its values and its Modbus health to Home Assistant over MQTT with discovery, at least once a minute even when nothing changed so that a steady temperature stays fresh, and executes write requests from Home Assistant.
 It ships with `writesEnabled: false`, so it only reads until you change that.
 
 ### Fresh readings
 
 Home Assistant updates an MQTT sensor's state, and so its last report, only when the value changes, unless the discovery config sets `force_update`.
-Hydronicus ages a reading by its last report, so the bridge sets `force_update` on the sensors whose age it checks: the water inlet and outlet, which are the condensation reference and feed the no-load guard with the compressor frequency, and the outdoor temperature, which feeds the heating curve and the heating limit.
+Hydronicus ages a reading by its last report, so the bridge sets `force_update` on the sensors whose age it checks: the water inlet and outlet, which are the condensation reference, the compressor frequency, from which it counts the compressor's starts and the length of its cycles, and the outdoor temperature, which feeds the heating curve and the heating limit.
 The outdoor reading is whole degrees, so on a calm night it can stay the same for hours; without `force_update` it would go stale past the supply's `max_age` of an hour, and the curve would fall back or withhold its target.
 The cost is that Home Assistant writes a state for each of these four sensors every minute, which the MQTT sensor documentation discourages for that reason.
 Four sensors at one row a minute is a small load on the recorder, and it is what lets every check that ages these readings use its default `max_age`.
 The other sensors are only shown, so they report on change.
+
+### When the bridge is gone
+
+No entity follows the Shelly's own MQTT connection, so a reconnect of a second or two changes nothing in Home Assistant.
+The **Modbus healthy** sensor and every reading expire instead: Home Assistant shows one as unavailable 180 seconds after its last publish.
+That is three times `CONFIG.republishMs`, and the script derives it from that value, so one late or lost publish never expires a value, and a bridge that is really gone shows within three minutes.
+The bridge publishes the health on every change and again every minute while it stays the same, like the readings, so neither expires while the bridge runs.
+
+- When the Shelly, its script, or its MQTT link is gone for more than three minutes, the health and the readings turn unavailable.
+- When only Modbus fails, the health turns off after three failed polls and keeps being published, and the readings, which are published only from a good poll, turn unavailable three minutes after the last one.
+- The switches, the mode, and the numbers cannot expire, since Home Assistant accepts `expire_after` only on sensors and binary sensors; they keep their last state while the bridge is gone.
+  The health sensor is the liveness signal: bind it as the Plant's `health_sensor`, and Hydronicus starts the heat pump only while it is on.
+- The **Handover to controller** sensor does not expire.
+  It describes the heat pump's own settings, which outlast the bridge: once the bridge has handed over, the wired controller runs the heat pump whether or not the bridge is still there, and the loops must keep taking its heat.
+  Expired, it would read as no handover, which Hydronicus would take as control it does not have.
+- The **Last write** sensor is the result of one write, not a reading, so it does not expire either.
+- When Home Assistant restarts while the bridge is gone, the broker delivers the retained health and state once more, which starts the three minutes again; after that they turn unavailable.
+- The fresh readings with `force_update` behave the same: every publish restarts their expiry, whether or not the value changed.
 
 ### What it writes
 
@@ -81,15 +99,19 @@ Only these settings, each changing only its own bits:
 | `t5s` | H:4 | 40 to 55 °C |
 
 Every write reads the register first, is skipped when the value already matches, and is read back 1.5 seconds later.
-A request within 30 seconds of the last write of the same setting is held, not refused, unless it turns heating or DHW off, which is written at once.
-The latest value held for a setting is written once its 30 seconds end, after every check again, so a person who flips the weather curve off and on, or steps a setpoint up three times, costs at most one more write, and none when the heat pump already shows the value.
-A newer request replaces what is held, the handover drops it, and a restart forgets it.
-The window only folds quick changes together; an automation paces itself, as Hydronicus does with the source's `write_interval`, and the daily budget protects the memory.
-Each setting is also held to `CONFIG.dailyWriteBudget` writes a day, 50 by default; a request beyond it is refused with the minutes until its day ends, and turning heating or DHW off and the handover's writes are never refused for it, though they count.
-The budget exists because a Midea controller keeps a setting written over Modbus across a power cycle, so it stores it in non-volatile memory with a limited number of write cycles.
-Normal control writes a setting a few times a day; the 30 second window alone would still let a misbehaving automation write one setting about a million times a year, which the budget cuts to about 18,000.
-The day of each setting begins with its first write and is stored with the write times, and a reboot keeps its count and starts it again, so a restart never frees the budget early.
-The result, including `held for 20 s` and a value the heat pump did not take, such as a zone 1 setpoint while the weather curve is on, is published to `<base>/write_result` and shown by the **Last write** sensor.
+A request that passes every check is written at once; the bridge does not pace requests, since Hydronicus already paces its writes to the source with the Plant's `write_interval`.
+Two things protect the heat pump's memory.
+A Midea controller keeps a setting written over Modbus across a power cycle, so it stores it in non-volatile memory with a limited number of write cycles.
+
+- A request for the value the heat pump already shows is refused as unchanged and costs nothing, so a person who flips a switch back, or an automation that repeats itself, writes only real changes.
+- Each setting is held to `CONFIG.dailyWriteBudget` writes a day, 50 by default; a request beyond it is refused with the minutes until its day ends.
+  Turning heating or DHW off and the handover's writes are never refused for it, though they count.
+
+Normal control writes a setting a few times a day.
+One write takes about two seconds with its read-back, so a misbehaving automation that alternates two values could write one setting about 40,000 times a day, some 15 million a year; the budget cuts that to 50 a day, about 18,000 a year.
+Turning heating or DHW off is exempt, but it needs the setting on, and turning it on is budgeted, so the unchanged check holds the exempt writes to about the same 50 a day.
+The day of each setting begins with its first write and is stored, and a reboot keeps its count and starts it again, so a restart never frees the budget early.
+The result, including a value the heat pump did not take, such as a zone 1 setpoint while the weather curve is on, is published to `<base>/write_result` and shown by the **Last write** sensor.
 Anything else, a value outside its limits, and every request while Modbus is unhealthy are refused and reported.
 
 ### The handover
@@ -128,6 +150,7 @@ Stop the script, replace its code, and start it again.
 The bridge announces every entity again whenever it connects to MQTT and whenever Home Assistant comes online, as retained discovery configs, and Home Assistant applies a changed config to the existing entity, keeping its entity ID and history.
 So restarting the script is the whole upgrade; to announce again without a restart, restart Home Assistant or publish `online` to `homeassistant/status`.
 After the update that added the outdoor temperature to the fresh readings, that sensor's `last_reported`, as a template such as `{{ states.sensor.<outdoor sensor>.last_reported }}` shows it, moves at least every minute.
+The update that replaced the MQTT availability with expiry keeps every unique ID and topic, so the entities and their history stay; right after it, the health and the readings may show unavailable until the bridge publishes them again, within a minute.
 
 To load a new version through the Shelly's RPC instead of pasting it, stop the script, send the code with `Script.PutCode` in chunks of raw UTF-8, read it back with `Script.GetCode`, and only then start it.
 The firmware does not decode `\u` escapes, so a JSON encoder that escapes non-ASCII text turns the `°C` units into garbage.
