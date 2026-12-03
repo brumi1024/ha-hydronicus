@@ -132,6 +132,17 @@ def _kept(items: object, chosen: Iterable[str], key: str = "entity") -> list[Any
     return [deepcopy(stored.get(value, value)) for value in dict.fromkeys(chosen)]
 
 
+def _unshown(old: object, owned: Collection[str]) -> dict[str, Any]:
+    """Return a copy of the stored settings a form does not own, which it keeps as they are.
+
+    A form names the keys it writes, so a key it does not know, such as one a
+    newer plant file format adds, survives every save of that form.
+    """
+    if not isinstance(old, Mapping):
+        return {}
+    return {key: deepcopy(value) for key, value in old.items() if key not in owned}
+
+
 def _put(target: dict[str, Any], key: str, value: Any) -> None:
     """Set a key, or drop it when the value is empty."""
     if value in (None, "", [], {}):
@@ -234,8 +245,20 @@ _SOURCE_FILE_KEYS: Final = (
 )
 
 
-# Source settings no form shows, which every form keeps as they are.
-_SOURCE_KEPT_KEYS: Final = ("write_interval",)
+# The source keys the Plant form writes; it keeps every other one, such as DHW.
+_SOURCE_FORM_KEYS: Final = (
+    "name",
+    "request",
+    "mode",
+    "post_run",
+    "min_on",
+    "min_off",
+    "feedback_timeout",
+    "running_sensor",
+    "supply",
+)
+# The weather keys the Plant form's weather section shows.
+_WEATHER_FORM_KEYS: Final = ("entity", "outdoor_sensor", "max_age")
 
 
 def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Document:
@@ -267,7 +290,10 @@ def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Docume
     result["frost_protection"] = (
         protection["frost_temperature"] if protection["frost_protection"] else False
     )
-    weather = dict(values.get("weather", _mapping(document, "weather")) or {})
+    old_weather = _mapping(document, "weather")
+    weather = dict(values.get("weather", old_weather) or {})
+    if "weather" in values:
+        weather = {**_unshown(old_weather, _WEATHER_FORM_KEYS), **weather}
     _put(
         result,
         "weather",
@@ -279,6 +305,9 @@ def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Docume
     if not request:
         result.pop("source", None)
         return result
+    # Without the cycling section the stored cycling protection stays.
+    cycling = values.get("cycling")
+    owned = (*_SOURCE_FORM_KEYS, *(_SOURCE_FILE_KEYS if cycling is not None else ()))
     source: dict[str, Any] = {}
     name = str(values.get("source_name") or "").strip()
     if name and name != DEFAULT_SOURCE_TITLE:
@@ -303,20 +332,27 @@ def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Docume
         supply.update(shown)
     if supply.get("entity"):
         source["supply"] = {key: value for key, value in supply.items() if value is not None}
-    # Without the cycling section the stored cycling protection stays.
-    cycling = values.get("cycling")
-    if cycling is None:
-        source.update({key: deepcopy(old[key]) for key in _SOURCE_FILE_KEYS if key in old})
-    else:
+    if cycling is not None:
         _put(source, "start_threshold", cycling.get("start_threshold"))
         _put(source, "heat_sink_loops", list(cycling.get("heat_sink_loops") or []))
         _put(source, "hold_after_demand", cycling.get("hold_after_demand"))
         _put(source, "heat_sink_overshoot", cycling.get("heat_sink_overshoot"))
         _put(source, "health_sensor", cycling.get("health_sensor"))
         _put(source, "handover_sensor", cycling.get("handover_sensor"))
-    source.update({key: deepcopy(old[key]) for key in _SOURCE_KEPT_KEYS if key in old})
-    result["source"] = source
+    result["source"] = _source_order({**source, **_unshown(old, owned)})
     return result
+
+
+def _source_order(source: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the source with its keys in the plant file's order where the forms rely on it.
+
+    The name, request, and mode lead; every other key follows in its own order.
+    """
+    lead = ("name", "request", "mode")
+    return {
+        **{key: source[key] for key in lead if key in source},
+        **{key: value for key, value in source.items() if key not in lead},
+    }
 
 
 def mode_values(document: Mapping[str, Any], entity: str) -> dict[str, Any]:
@@ -330,24 +366,7 @@ def with_mode(document: Mapping[str, Any], entity: str, heat: str, cool: str) ->
     result = deepcopy(dict(document))
     source = result.setdefault("source", {})
     source["mode"] = {"entity": entity, "heat": heat, "cool": cool}
-    # Keep the canonical key order: the mode follows the request.
-    result["source"] = {
-        key: source[key]
-        for key in (
-            "name",
-            "request",
-            "mode",
-            "post_run",
-            "min_on",
-            "min_off",
-            "running_sensor",
-            "supply",
-            "feedback_timeout",
-            *_SOURCE_FILE_KEYS,
-            *_SOURCE_KEPT_KEYS,
-        )
-        if key in source
-    }
+    result["source"] = _source_order(source)
     return result
 
 
@@ -369,6 +388,21 @@ def pump_values(document: Mapping[str, Any], slug: str | None) -> dict[str, Any]
         "running_sensor": pump.get("running_sensor"),
         "flow_sensor": pump.get("flow_sensor"),
     }
+
+
+# The pump keys the pump form writes; it keeps every other one.
+_PUMP_FORM_KEYS: Final = (
+    "name",
+    "switch",
+    "overrun",
+    "driven_by",
+    "min_flow",
+    "min_flow_loops",
+    "supply_temperature",
+    "condensation_switch",
+    "running_sensor",
+    "flow_sensor",
+)
 
 
 def with_pump(
@@ -399,7 +433,7 @@ def with_pump(
     old = table.get(slug, {})
     for key in ("running_sensor", "flow_sensor"):
         _put(pump, key, values.get(key, old.get(key)))
-    table[slug] = pump
+    table[slug] = {**pump, **_unshown(old, _PUMP_FORM_KEYS)}
     return result, slug
 
 
@@ -546,6 +580,20 @@ def loop_values(document: Mapping[str, Any], zone: str | None, slug: str | None)
     return values
 
 
+# The loop keys the loop form writes; it keeps every other one.
+_LOOP_FORM_KEYS: Final = (
+    "name",
+    "valves",
+    "pump",
+    "runs",
+    "modes",
+    "surface_temperature",
+    "surface_minimum",
+    "condensation_switch",
+    "weight",
+)
+
+
 def with_loop(
     document: Mapping[str, Any], zone: str | None, slug: str | None, values: Mapping[str, Any]
 ) -> tuple[Document, str]:
@@ -580,7 +628,7 @@ def with_loop(
     _put(loop, "condensation_switch", values.get("condensation_switch"))
     weight = values.get("weight", old.get("weight", 1.0))
     _put(loop, "weight", None if weight == 1.0 else weight)
-    table[slug] = loop
+    table[slug] = {**loop, **_unshown(old, _LOOP_FORM_KEYS)}
     return result, slug
 
 
@@ -643,6 +691,22 @@ def zone_values(document: Mapping[str, Any], slug: str | None) -> dict[str, Any]
     }
 
 
+# The zone keys the zone form writes; it keeps every other one, such as its
+# window detection, and the zone's loops, which the loop form edits.
+_ZONE_FORM_KEYS: Final = (
+    "name",
+    "areas",
+    "temperature",
+    "humidity",
+    "aggregation",
+    "thermostat",
+    "windows",
+    "window_open_delay",
+    "window_close_delay",
+    "max_humidity",
+)
+
+
 def with_zone(
     document: Mapping[str, Any], slug: str | None, values: Mapping[str, Any], name: str
 ) -> tuple[Document, str]:
@@ -687,9 +751,7 @@ def with_zone(
     _put(zone, "window_open_delay", values.get("window_open_delay"))
     _put(zone, "window_close_delay", values.get("window_close_delay"))
     _put_setting(zone, "max_humidity", values.get("max_humidity"), old)
-    if "loops" in old:
-        zone["loops"] = deepcopy(old["loops"])
-    table[slug] = zone
+    table[slug] = {**zone, **_unshown(old, _ZONE_FORM_KEYS)}
     return result, slug
 
 
