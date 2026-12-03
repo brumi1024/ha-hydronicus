@@ -500,13 +500,14 @@ function discovery(component, object, config) {
   MQTT.publish(CONFIG.discoveryPrefix + '/' + component + '/' + device.id + '_midea/' + object + '/config', JSON.stringify(config), 1, true);
 }
 
-// The water temperatures are Hydronicus's condensation reference, and with the
-// compressor frequency they feed its no-load guard; the outdoor reading feeds
-// its heating curve and heating limit. It ages a reading by its last report.
-// Home Assistant reports an MQTT sensor only when its value changes unless
-// force_update is set, so without it a steady reading would look stale:
-// cooling would block, the guard would go blind, and the heating curve would
-// fall back or withhold its target on a calm night.
+// The water temperatures are Hydronicus's condensation reference, the
+// compressor frequency gives it the compressor's starts and cycle length, and
+// the outdoor reading feeds its heating curve and heating limit. It ages a
+// reading by its last report. Home Assistant reports an MQTT sensor only when
+// its value changes unless force_update is set, so without it a steady reading
+// would look stale: cooling would block, a steady compressor would look
+// unknown, and the heating curve would fall back or withhold its target on a
+// calm night.
 var FRESH = ['tw_in', 'tw_out', 't4', 'compressor_hz'];
 
 function sensor(object, name, unit, deviceClass) {

@@ -60,7 +60,7 @@ It ships with `writesEnabled: false`, so it only reads until you change that.
 ### Fresh readings
 
 Home Assistant updates an MQTT sensor's state, and so its last report, only when the value changes, unless the discovery config sets `force_update`.
-Hydronicus ages a reading by its last report, so the bridge sets `force_update` on the sensors whose age it checks: the water inlet and outlet, which are the condensation reference and feed the no-load guard with the compressor frequency, and the outdoor temperature, which feeds the heating curve and the heating limit.
+Hydronicus ages a reading by its last report, so the bridge sets `force_update` on the sensors whose age it checks: the water inlet and outlet, which are the condensation reference, the compressor frequency, from which it counts the compressor's starts and the length of its cycles, and the outdoor temperature, which feeds the heating curve and the heating limit.
 The outdoor reading is whole degrees, so on a calm night it can stay the same for hours; without `force_update` it would go stale past the supply's `max_age` of an hour, and the curve would fall back or withhold its target.
 The cost is that Home Assistant writes a state for each of these four sensors every minute, which the MQTT sensor documentation discourages for that reason.
 Four sensors at one row a minute is a small load on the recorder, and it is what lets every check that ages these readings use its default `max_age`.
