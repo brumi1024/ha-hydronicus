@@ -13,14 +13,19 @@
 //
 // Writes are off until CONFIG.writesEnabled is true. Every write reads the
 // register first and changes only its own bit or byte, is sent only when the
-// value differs, waits out a short window since the last write of its setting
-// and is held to a daily budget per setting (turning heating or DHW off is
-// exempt from both), and is read back after CONFIG.settleMs; the result is
-// published.
+// value differs, is held to a daily budget per setting (turning heating or DHW
+// off counts but is never refused), and is read back after CONFIG.settleMs;
+// the result is published. A request that passes is written at once.
+//
+// No entity is bound to the Shelly's MQTT connection, so a short reconnect
+// changes nothing in Home Assistant. The health and the readings expire
+// instead, EXPIRE_AFTER_S after their last publish, which shows a bridge that
+// is really gone as unavailable.
 //
 // Topics, with <base> = CONFIG.base:
-//   <base>/state          retained JSON of every mapped value
-//   <base>/modbus_healthy retained ON or OFF
+//   <base>/state          retained JSON of every mapped value, at least every
+//                         CONFIG.republishMs while Modbus answers
+//   <base>/modbus_healthy retained ON or OFF, at least every CONFIG.republishMs
 //   <base>/handover       retained ON or OFF
 //   <base>/write_result   JSON of the last write or refusal
 //   <base>/set/<name>     a requested value from Home Assistant
@@ -39,11 +44,6 @@ var CONFIG = {
   rpcTimeoutMs: 10000,
   failuresBeforeUnhealthy: 3,
   writesEnabled: false,
-  // A setting written again within this window is held, not refused, and the
-  // latest value held is written once the window ends. It folds a person's
-  // quick changes into one write; pacing an automation is the automation's
-  // job, and the daily budget below protects the memory.
-  minWriteIntervalMs: 30000, // per setting
   // The controller keeps written settings across a power cycle, so every write
   // wears its memory: at most this many writes per setting within a day.
   dailyWriteBudget: 50,
@@ -54,8 +54,13 @@ var CONFIG = {
   fallback: { heat: { heating: true }, cool: { heating: false } },
   // t1s takes t1s_cool while the mode is cool; ceilings condense below about 16 °C.
   limits: { t5s: [40, 55], t1s: [25, 50], t1s_cool: [16, 22], curve: [1, 9] },
-  republishMs: 60000 // the state is published at least this often, for freshness
+  republishMs: 60000 // the state and the health are published at least this often
 };
+
+// Home Assistant marks the health and the readings unavailable this long after
+// their last publish: three republish periods, so one late or lost publish
+// never expires a value, and a bridge that is gone shows within minutes.
+var EXPIRE_AFTER_S = 3 * CONFIG.republishMs / 1000;
 
 // The whitelist: each writable setting, its register, and its bits or byte.
 var SETTINGS = {
@@ -95,14 +100,13 @@ var state = {
   failures: 0,
   handover: false,
   heartbeatAt: 0,
-  lastWrite: {}, // setting -> uptime ms of its last write
   budget: {}, // setting -> {start: uptime ms its day began, count: writes since}
   queue: [], // pending {name, value, handover}
-  held: [], // {name, value} written once its setting's window ends, one per setting
   job: null, // the write in progress
   handoverFailed: false, // a fallback write of this handover was not confirmed
   published: '',
   publishedAt: 0,
+  healthAt: 0, // uptime ms of the last health publish
   seq: 0,
   watchdog: null,
   timer: null,
@@ -204,11 +208,20 @@ function publishState() {
   publish('state', text, true);
 }
 
+// The health is sent on every change and again once CONFIG.republishMs has
+// passed, so that its expiry never runs out while the bridge is alive.
+function publishHealth(force) {
+  if (state.healthy === null) return;
+  if (!force && uptimeMs() - state.healthAt < CONFIG.republishMs) return;
+  state.healthAt = uptimeMs();
+  publish('modbus_healthy', state.healthy ? 'ON' : 'OFF', true);
+}
+
 function setHealthy(value) {
   if (state.healthy === value) return;
   state.healthy = value;
   print('[bridge] modbus_healthy = ' + value);
-  publish('modbus_healthy', value ? 'ON' : 'OFF', true);
+  publishHealth(true);
 }
 
 function report(name, requested, readBack, ok, reason) {
@@ -311,50 +324,14 @@ function refusal(job) {
   return null;
 }
 
-// How long a request must wait for its setting's window, in ms, or 0. Turning
-// heating or DHW off and the handover's writes never wait, since they stop
-// equipment.
-function waitMs(job) {
-  var s = SETTINGS[job.name];
-  var last = state.lastWrite[job.name];
-  if (job.handover || (s.offSafe && job.value === false) || last === undefined) return 0;
-  return Math.max(0, CONFIG.minWriteIntervalMs - (uptimeMs() - last));
-}
-
-// Holds value for name in place of anything held for it before; undefined
-// drops what is held.
-function hold(name, value) {
-  var kept = [];
-  var i;
-  for (i = 0; i < state.held.length; i++) {
-    if (state.held[i].name !== name) kept.push(state.held[i]);
-  }
-  if (value !== undefined) kept.push({ name: name, value: value });
-  state.held = kept;
-}
-
-// Queues each held value whose window has ended. It goes through every check
-// again, so one the heat pump already shows is skipped as unchanged.
-function releaseHeld() {
-  var kept = [];
-  var i;
-  for (i = 0; i < state.held.length; i++) {
-    if (waitMs(state.held[i]) > 0) kept.push(state.held[i]);
-    else state.queue.push({ name: state.held[i].name, value: state.held[i].value });
-  }
-  state.held = kept;
-}
-
 // Every write counts against the budget, an exempt one too, since it wears the
 // memory just the same.
 function rememberWrite(name) {
-  state.lastWrite[name] = uptimeMs();
   budgetDay(name).count++;
   try {
-    Script.storage.setItem('w', JSON.stringify(state.lastWrite));
     Script.storage.setItem('b', JSON.stringify(state.budget));
   } catch (e) {
-    print('[bridge] could not store the write times');
+    print('[bridge] could not store the write budget');
   }
 }
 
@@ -414,13 +391,6 @@ function afterFreshRead(result, error) {
     finishJob();
     return;
   }
-  var wait = waitMs(job);
-  if (wait > 0) {
-    hold(job.name, job.value);
-    report(job.name, job.value, current(job.name), false, 'held for ' + Math.ceil(wait / 1000) + ' s');
-    finishJob();
-    return;
-  }
   modbus('WriteSingleRegister', { addr: s.reg, value: encode(s, raw[s.reg], job.value) }, afterWrite);
 }
 
@@ -435,7 +405,6 @@ function handOver() {
   }
   print('[bridge] no heartbeat for ' + CONFIG.handoverMs / 1000 + ' s: handing over to the wired controller' + (cooling() ? ' with cooling stopped' : ''));
   state.handoverFailed = false;
-  state.held = []; // the wired controller decides from now on
   for (i = 0; i < names.length; i++) state.queue.push({ name: names[i], value: fallback[names[i]], handover: true });
   state.queue.push({ name: '', last: true });
 }
@@ -452,8 +421,6 @@ function nextJob() {
     later(CONFIG.gapMs, step);
     return;
   }
-  // The newest request for a setting replaces any value held for it.
-  if (!job.handover) hold(job.name, undefined);
   state.job = job;
   modbus('ReadHoldingRegisters', { addr: SETTINGS[job.name].reg, qty: 1 }, afterFreshRead);
 }
@@ -467,8 +434,8 @@ function endCycle() {
     state.failures++;
     if (state.failures >= CONFIG.failuresBeforeUnhealthy) setHealthy(false);
   }
+  publishHealth(false);
   if (!state.handover && CONFIG.writesEnabled && uptimeMs() - state.heartbeatAt > CONFIG.handoverMs) handOver();
-  if (!state.handover) releaseHeld();
   state.block = 0;
   state.ok = false;
   later(state.queue.length ? CONFIG.gapMs : CONFIG.pollMs, step);
@@ -529,7 +496,6 @@ function onHeartbeat() {
 function discovery(component, object, config) {
   var device = Shelly.getDeviceInfo();
   config.unique_id = device.id + '_midea_' + object;
-  config.availability = [{ topic: Shelly.getComponentConfig('mqtt').topic_prefix + '/online', payload_available: 'true', payload_not_available: 'false' }];
   config.device = { identifiers: [device.id + '_midea'], name: 'Midea heat pump', manufacturer: 'Midea' };
   MQTT.publish(CONFIG.discoveryPrefix + '/' + component + '/' + device.id + '_midea/' + object + '/config', JSON.stringify(config), 1, true);
 }
@@ -544,7 +510,7 @@ function discovery(component, object, config) {
 var FRESH = ['tw_in', 'tw_out', 't4', 'compressor_hz'];
 
 function sensor(object, name, unit, deviceClass) {
-  var config = { name: name, state_topic: CONFIG.base + '/state', value_template: '{{ value_json.' + object + ' }}' };
+  var config = { name: name, state_topic: CONFIG.base + '/state', value_template: '{{ value_json.' + object + ' }}', expire_after: EXPIRE_AFTER_S };
   if (FRESH.indexOf(object) >= 0) config.force_update = true;
   if (unit) config.unit_of_measurement = unit;
   if (deviceClass) {
@@ -559,7 +525,8 @@ function flag(object, name, deviceClass) {
     name: name,
     state_topic: CONFIG.base + '/state',
     value_template: "{{ 'ON' if value_json." + object + " else 'OFF' }}",
-    device_class: deviceClass
+    device_class: deviceClass,
+    expire_after: EXPIRE_AFTER_S
   });
 }
 
@@ -588,15 +555,18 @@ function announce() {
   sensor('t1', 'Total water outlet', '°C', 'temperature');
   sensor('t5', 'DHW tank', '°C', 'temperature');
   sensor('compressor_hz', 'Compressor frequency', 'Hz', 'frequency');
-  discovery('sensor', 'activity', { name: 'Activity', state_topic: CONFIG.base + '/state', value_template: '{{ value_json.activity }}', device_class: 'enum', options: ACTIVITIES });
-  discovery('sensor', 'operating_mode', { name: 'Operating mode code', state_topic: CONFIG.base + '/state', value_template: '{{ value_json.operating_mode }}', entity_category: 'diagnostic' });
+  discovery('sensor', 'activity', { name: 'Activity', state_topic: CONFIG.base + '/state', value_template: '{{ value_json.activity }}', device_class: 'enum', options: ACTIVITIES, expire_after: EXPIRE_AFTER_S });
+  discovery('sensor', 'operating_mode', { name: 'Operating mode code', state_topic: CONFIG.base + '/state', value_template: '{{ value_json.operating_mode }}', entity_category: 'diagnostic', expire_after: EXPIRE_AFTER_S });
   sensor('fault', 'Fault code', null, null);
   flag('internal_pump', 'Internal pump', 'running');
   flag('external_pump', 'External pump', 'running');
   flag('defrost', 'Defrost', 'running');
   flag('dhw_valve', 'DHW valve', 'opening');
   flag('alarm', 'Alarm', 'problem');
-  discovery('binary_sensor', 'modbus_healthy', { name: 'Modbus healthy', state_topic: CONFIG.base + '/modbus_healthy', device_class: 'connectivity' });
+  discovery('binary_sensor', 'modbus_healthy', { name: 'Modbus healthy', state_topic: CONFIG.base + '/modbus_healthy', device_class: 'connectivity', expire_after: EXPIRE_AFTER_S });
+  // The handover does not expire: it describes the heat pump's own settings,
+  // which outlast the bridge. A handover that happened stays true after the
+  // bridge is gone, and expiring it would read as no handover.
   discovery('binary_sensor', 'handover', { name: 'Handover to controller', state_topic: CONFIG.base + '/handover' });
   discovery('sensor', 'write_result', { name: 'Last write', state_topic: CONFIG.base + '/write_result', value_template: '{{ value_json.reason }}', json_attributes_topic: CONFIG.base + '/write_result' });
 }
@@ -605,7 +575,7 @@ function onConnect() {
   print('[bridge] MQTT connected');
   announce();
   state.published = '';
-  if (state.healthy !== null) publish('modbus_healthy', state.healthy ? 'ON' : 'OFF', true);
+  publishHealth(true);
   publish('handover', state.handover ? 'ON' : 'OFF', true);
   publishState();
 }
@@ -616,24 +586,15 @@ function onHomeAssistantStatus(topic, message) {
 
 function main() {
   try {
-    var stored = Script.storage.getItem('w');
-    if (stored) state.lastWrite = JSON.parse(stored);
-  } catch (e) {
-    state.lastWrite = {};
-  }
-  try {
     var budget = Script.storage.getItem('b');
     if (budget) state.budget = JSON.parse(budget);
   } catch (e) {
     state.budget = {};
   }
-  // Write times from before a reboot count from now, since uptime restarts;
-  // a day of writes keeps its count and begins again now, so a reboot never
-  // frees the budget early.
-  var names = Object.keys(state.lastWrite);
+  // Uptime restarts with a reboot, so a day of writes keeps its count and
+  // begins again now, and a reboot never frees the budget early.
+  var names = Object.keys(state.budget);
   var i;
-  for (i = 0; i < names.length; i++) state.lastWrite[names[i]] = uptimeMs();
-  names = Object.keys(state.budget);
   for (i = 0; i < names.length; i++) state.budget[names[i]].start = uptimeMs();
   state.heartbeatAt = uptimeMs();
   try {
