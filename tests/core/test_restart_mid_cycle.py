@@ -34,7 +34,6 @@ def stored_heating_state() -> State:
         source_changed=STARTED,
         source_observed=True,
         source_observed_changed=STARTED,
-        source_starts=(STARTED,),
         source_demanding=True,
         demands={"room": DemandState(Mode.HEAT, True, STARTED)},
         ready={"switch.valve": NOW - 3600},

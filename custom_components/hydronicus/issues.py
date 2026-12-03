@@ -50,7 +50,6 @@ class IssueKind(StrEnum):
     SOURCE_UNHEALTHY = "source_unhealthy"
     OUTDOOR_SENSOR_UNUSABLE = "outdoor_sensor_unusable"
     DISINFECT_FAILED = "disinfect_failed"
-    SOURCE_NO_LOAD = "source_no_load"
     ZONE_NOT_RESPONDING = "zone_not_responding"
 
 
@@ -80,9 +79,6 @@ _WARNINGS = frozenset(
 # How long an input stays unusable before its Repair is raised, in seconds, so
 # that a restart or a short spell of unavailability raises nothing.
 UNUSABLE_REPAIR_AFTER: Final = 600.0
-# The no-load guard's trips within a day that raise its Repair: one may be a
-# fluke, such as a defrost, a second is a pattern.
-NO_LOAD_REPAIR_TRIPS: Final = 2
 
 _ROLE_NAMES = {
     OutputRole.SOURCE_REQUEST: "source request",
@@ -255,18 +251,6 @@ def disinfect_failed(plant: Plant) -> Issue:
             "plant": plant.name,
             "temperature": "" if cycle is None else f"{cycle.temperature:g}",
             "entity_id": "" if cycle is None else cycle.tank_temperature,
-        },
-    )
-
-
-def source_no_load(plant: Plant, trips: int) -> Issue:
-    return Issue(
-        IssueKind.SOURCE_NO_LOAD,
-        "source",
-        {
-            "plant": plant.name,
-            "source": plant.source.title if plant.source else "",
-            "trips": str(trips),
         },
     )
 

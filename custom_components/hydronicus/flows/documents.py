@@ -225,7 +225,6 @@ SUPPLY_FORM_KEYS: Final = (
 # The source's cycling protection, which the Plant form's cycling section edits
 # and every other form keeps as it is.
 _SOURCE_FILE_KEYS: Final = (
-    "max_starts_per_hour",
     "start_threshold",
     "heat_sink_loops",
     "hold_after_demand",
@@ -309,12 +308,6 @@ def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Docume
     if cycling is None:
         source.update({key: deepcopy(old[key]) for key in _SOURCE_FILE_KEYS if key in old})
     else:
-        starts = cycling.get("max_starts_per_hour")
-        _put(
-            source,
-            "max_starts_per_hour",
-            int(starts) if isinstance(starts, float) and starts.is_integer() else starts,
-        )
         _put(source, "start_threshold", cycling.get("start_threshold"))
         _put(source, "heat_sink_loops", list(cycling.get("heat_sink_loops") or []))
         _put(source, "hold_after_demand", cycling.get("hold_after_demand"))

@@ -108,9 +108,9 @@ The source is reached only through generic entities, so Hydronicus does not know
   Every heating target stays within the heating minimum, which defaults to the supply's minimum, and the maximum, so one supply can cover a heat pump that takes, say, 25 to 50 °C in heating and 16 to 22 °C in cooling.
   Cooling always uses Hydronicus's target, raised to stay above the dew point, with the heat pump's curve off;
 - optional **DHW** switch and target, owned by Hydronicus, with boosts, a schedule, and a disinfection cycle proven by the tank sensor;
-- optional feedback: running, health, handover, inhibit, and compressor sensors, a no-load guard, and a minimum interval between writes.
+- optional feedback: running, health, handover, inhibit, and compressor sensors, and a minimum interval between writes.
 
-The source keeps minimum on and off times from observed request transitions, may limit its starts per hour, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
+The source keeps minimum on and off times from observed request transitions, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
 
 ## Adapters
 
@@ -128,7 +128,7 @@ The contract an adapter meets is the source binding of the plant file:
 | `number` supply | The water supply target, in °C. |
 | `switch` and `number` DHW | Hot water on or off, and its target. |
 | `binary_sensor` health and handover | Whether the adapter reaches the heat pump, and whether the heat pump runs on its own controller. |
-| `sensor` temperatures and compressor | Supply, return, tank, and compressor frequency, for feedback and the no-load guard. |
+| `sensor` temperatures and compressor | Supply, return, tank, and compressor frequency, for feedback and diagnostics. |
 
 An adapter should report state at least once a minute, refuse writes it cannot verify, protect the heat pump's memory from excessive writes, and hand control back to the heat pump's own controller when Home Assistant goes quiet.
 [The Midea Shelly Modbus adapter](../adapters/midea-shelly-modbus/) is the first one.

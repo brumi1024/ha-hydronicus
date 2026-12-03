@@ -1,13 +1,12 @@
-"""The source's cycling limits in ``step()``: starts per hour, start threshold, and health."""
+"""The source's cycling limits in ``step()``: start threshold, health, and handover."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
 from custom_components.hydronicus.core.model import Plant
-from custom_components.hydronicus.core.step import START_WINDOW, State
+from custom_components.hydronicus.core.step import State
 from tests.core.test_step import (
-    LONG_AGO,
     NOW,
     OFF,
     ON,
@@ -26,42 +25,6 @@ def _with(**settings: object) -> Plant:
     plant = _plant(RADIATOR)
     assert plant.source is not None
     return replace(plant, source=replace(plant.source, **settings))
-
-
-def test_an_observed_start_is_counted_once_and_forgotten_after_the_window() -> None:
-    plant = _with(max_starts_per_hour=2)
-    off = State(live=True, source_observed=False, source_observed_changed=LONG_AGO)
-    started = observe(
-        plant, temperatures=COLD, on=[*RUNNING, "switch.boiler"], since={"switch.boiler": NOW - 10}
-    )
-
-    state, _, _ = run(plant, started, off)
-    assert state.source_starts == (NOW - 10,)
-    assert run(plant, started, state, NOW + 60)[0].source_starts == (NOW - 10,)
-    later = run(plant, started, state, NOW - 10 + START_WINDOW + 1)[0]
-    assert later.source_starts == ()
-
-
-def test_a_clock_stepping_back_keeps_a_start_that_seems_ahead() -> None:
-    plant = _with(max_starts_per_hour=2)
-    state = State(live=True, source_starts=(NOW + 300,))
-
-    assert run(plant, observe(plant), state)[0].source_starts == (NOW + 300,)
-
-
-def test_the_last_allowed_start_holds_the_next_until_the_oldest_leaves_the_window() -> None:
-    plant = _with(max_starts_per_hour=2, min_off=0)
-    starts = (NOW - 3000, NOW - 1000)
-    state = State(
-        live=True, source_observed=False, source_observed_changed=NOW - 500, source_starts=starts
-    )
-    ready = observe(plant, temperatures=COLD, on=RUNNING, since={"switch.boiler": NOW - 500})
-
-    _, desired, due = run(plant, ready, state)
-    assert not desired.source_request
-    assert desired.reasons["source"] == "held off: 2 starts within the last hour"
-    assert due is not None and NOW + due >= starts[0] + START_WINDOW
-    assert run(plant, ready, state, starts[0] + START_WINDOW + 1)[1].source_request
 
 
 def test_a_start_threshold_gates_only_the_start() -> None:

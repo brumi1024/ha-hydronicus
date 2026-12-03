@@ -1565,7 +1565,6 @@ def cycling_document() -> dict[str, Any]:
     document["source"].update(
         {
             "health_sensor": "binary_sensor.heat_pump_healthy",
-            "max_starts_per_hour": 3,
             "start_threshold": 1.5,
             "heat_sink_loops": ["living_area.floor"],
             "hold_after_demand": 14400,
@@ -1586,7 +1585,6 @@ def test_source_cycling_limits_roundtrip_through_yaml_and_sorted_storage() -> No
     assert from_storage(json.loads(json.dumps(entry, sort_keys=True)), zones) == plant
     source = plant.source
     assert source is not None
-    assert source.max_starts_per_hour == 3
     assert source.start_threshold == 1.5
     assert source.heat_sink_loops == (LoopRef("living_area", "floor"),)
     assert (source.hold_after_demand, source.heat_sink_overshoot) == (14400.0, 0.5)
@@ -1606,14 +1604,12 @@ def test_source_cycling_limits_are_off_unless_set() -> None:
     source = parse_plant(reference_document()).source
 
     assert source is not None
-    assert source.max_starts_per_hour is None
     assert source.start_threshold is None
     assert source.heat_sink_loops == ()
     assert source.health_sensor is None
     assert source.hold_after_demand is None
     assert source.heat_sink_overshoot == 1.0
     assert not {
-        "max_starts_per_hour",
         "start_threshold",
         "heat_sink_loops",
         "hold_after_demand",
@@ -1627,9 +1623,6 @@ def test_source_cycling_limits_are_off_unless_set() -> None:
 @pytest.mark.parametrize(
     ("path", "value", "message"),
     [
-        ("source.max_starts_per_hour", 0, "positive"),
-        ("source.max_starts_per_hour", 2.5, "whole number"),
-        ("source.max_starts_per_hour", True, "number"),
         ("source.start_threshold", 0, "positive"),
         ("source.health_sensor", "switch.heat_pump_healthy", "binary_sensor"),
         ("source.handover_sensor", "sensor.heat_pump_handover", "binary_sensor"),
@@ -1832,67 +1825,51 @@ def test_a_supply_rejects_invalid_values_and_steps(
     assert message in str(error.value)
 
 
-def test_an_inhibit_and_a_no_load_guard_roundtrip() -> None:
+def test_an_inhibit_sensor_roundtrips() -> None:
     document = reference_document()
     document["source"]["inhibit_sensor"] = "input_boolean.fireplace_heating"
-    document["source"]["no_load"] = {
-        "supply_temperature": "sensor.water_outlet",
-        "return_temperature": "sensor.water_inlet",
-        "compressor_sensor": "sensor.compressor_frequency",
-        "delta": 1.5,
-    }
     plant = parse_plant(document)
 
-    assert plant.source is not None and plant.source.no_load is not None
+    assert plant.source is not None
     assert plant.source.inhibit_sensor == "input_boolean.fireplace_heating"
-    assert (plant.source.no_load.delta, plant.source.no_load.duration) == (1.5, 600.0)
     exported = export_plant(plant)["source"]
-    assert exported["no_load"] == document["source"]["no_load"]
     assert exported["inhibit_sensor"] == "input_boolean.fireplace_heating"
     assert read_plant_file(write_plant_file(plant)) == plant
-    paths = entity_paths(plant)
-    assert paths["sensor.compressor_frequency"] == "source.no_load.compressor_sensor"
-    assert paths["input_boolean.fireplace_heating"] == "source.inhibit_sensor"
+    assert entity_paths(plant)["input_boolean.fireplace_heating"] == "source.inhibit_sensor"
+
+
+def test_an_inhibit_sensor_must_be_a_binary_sensor_or_input_boolean() -> None:
+    document = reference_document()
+    document["source"]["inhibit_sensor"] = "switch.fireplace"
+
+    with pytest.raises(PlantFileError) as error:
+        parse_plant(document)
+    assert error.value.path == "source.inhibit_sensor"
+    assert "input_boolean" in str(error.value)
 
 
 @pytest.mark.parametrize(
-    ("key", "value", "path", "message"),
+    ("key", "value"),
     [
-        ("inhibit_sensor", "switch.fireplace", "source.inhibit_sensor", "input_boolean"),
-        ("no_load", {"supply_temperature": "sensor.a"}, "source.no_load.return_temperature", ""),
+        ("max_starts_per_hour", 3),
         (
             "no_load",
             {
-                "supply_temperature": "sensor.a",
-                "return_temperature": "sensor.b",
-                "compressor_sensor": "binary_sensor.c",
+                "supply_temperature": "sensor.water_outlet",
+                "return_temperature": "sensor.water_inlet",
+                "compressor_sensor": "sensor.compressor_frequency",
             },
-            "source.no_load.compressor_sensor",
-            "sensor",
-        ),
-        (
-            "no_load",
-            {
-                "supply_temperature": "sensor.a",
-                "return_temperature": "sensor.b",
-                "compressor_sensor": "sensor.c",
-                "hold_off": 0,
-            },
-            "source.no_load.hold_off",
-            "positive",
         ),
     ],
 )
-def test_an_inhibit_and_a_no_load_guard_reject_invalid_values(
-    key: str, value: object, path: str, message: str
-) -> None:
+def test_a_removed_source_key_is_an_unknown_key(key: str, value: object) -> None:
     document = reference_document()
     document["source"][key] = value
 
     with pytest.raises(PlantFileError) as error:
         parse_plant(document)
-    assert error.value.path == path
-    assert message in str(error.value)
+    assert error.value.path == f"source.{key}"
+    assert "Unknown key" in str(error.value)
 
 
 def test_mode_switches_roundtrip_and_are_source_outputs() -> None:

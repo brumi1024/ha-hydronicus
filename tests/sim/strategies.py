@@ -252,7 +252,6 @@ def _sources() -> st.SearchStrategy[Source]:
         min_off=st.sampled_from([0.0, 120.0, 600.0]),
         supply=st.none() | st.just(SupplyControl("number.source_supply")),
         weather_curve=st.none() | st.just(WeatherCurve("switch.source_weather_curve")),
-        max_starts_per_hour=st.sampled_from([None, 1, 3]),
         start_threshold=st.sampled_from([None, 1.0, 2.0]),
         health_sensor=st.none() | st.just("binary_sensor.source_healthy"),
         inhibit_sensor=st.none() | st.just("binary_sensor.source_inhibit"),

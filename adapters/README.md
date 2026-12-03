@@ -28,7 +28,7 @@ A Plant's source binds these entities; only the request is required.
 | `binary_sensor` | `health_sensor` | On while the adapter reaches the heat pump. |
 | `binary_sensor` | `handover_sensor` | On while the heat pump runs on its own controller. |
 | `binary_sensor` | `running_sensor` | On while the heat pump runs. |
-| `sensor` | `compressor_sensor`, `no_load` | Compressor frequency, supply and return temperatures. |
+| `sensor` | `compressor_sensor` | Compressor frequency, for the compressor's starts and cycle length. |
 
 [The full example](../docs/examples/full-plant.yaml) shows each key in place.
 
