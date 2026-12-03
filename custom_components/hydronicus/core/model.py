@@ -422,6 +422,12 @@ class RoomInfluence:
     learn_after: float = 28800.0
 
 
+# A staged heating decrease without a setpoint step stays this far inside the
+# stop band, in K, and the band may be at most ``MAX_STOP_BAND``.
+STAGE_MARGIN: Final = 1.0
+MAX_STOP_BAND: Final = 20.0
+
+
 @dataclass(frozen=True, slots=True)
 class SupplyControl:
     """A bounded source supply setpoint, optionally compensated for outdoor temperature."""
@@ -454,12 +460,24 @@ class SupplyControl:
     # The lowest heating target, for a source that takes a narrower setpoint
     # range in heating than in cooling; None is ``minimum``.
     heat_minimum: float | None = None
+    # How far, in K, the leaving water may rise over the setpoint before the
+    # source stops its compressor, such as a Midea's dT1SH: a heating decrease
+    # is then written in stages, so the setpoint never falls that far under the
+    # outlet while the compressor runs. None writes every decrease at once.
+    stop_band: float | None = None
+    # The source's leaving water temperature, which ``stop_band`` is measured from.
+    outlet_sensor: str | None = None
 
     def lowest(self, mode: Mode) -> float:
         """The lowest supply target in a mode: ``heat_minimum`` in heating, else ``minimum``."""
         if mode is Mode.HEAT and self.heat_minimum is not None:
             return self.heat_minimum
         return self.minimum
+
+    @property
+    def stage_margin(self) -> float:
+        """How far inside ``stop_band`` a staged setpoint stays: one step, else 1 K."""
+        return STAGE_MARGIN if self.step is None else self.step
 
 
 DEFAULT_DHW_MINIMUM: Final = 40.0

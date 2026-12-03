@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from math import exp, isfinite
+from math import ceil, exp, isfinite
 
 from .demand import Reading
 from .model import HEATING_LIMIT_RELEASE, Mode, SupplyControl
@@ -170,3 +170,20 @@ def supply_target(
     if not isfinite(target):
         return SupplyTarget(None, "supply temperature invalid")
     return SupplyTarget(min(config.maximum, max(lowest, target)))
+
+
+def staged_decrease(config: SupplyControl, target: float, setpoint: float, outlet: float) -> float:
+    """The heating setpoint to write now on the way down from ``setpoint`` to ``target``.
+
+    A source that stops its compressor once its leaving water is ``stop_band``
+    over the setpoint must never see the setpoint that far under the outlet, so
+    a decrease goes only as far as keeps it ``stage_margin`` inside the band,
+    rounded up to the setpoint's step. It never rises above ``setpoint`` and
+    never goes below ``target``: as the outlet falls, it follows down to it.
+    """
+    if config.stop_band is None:
+        return target
+    floor = outlet - (config.stop_band - config.stage_margin)
+    if config.step is not None:
+        floor = config.step * ceil(floor / config.step - 1e-9)
+    return max(target, min(setpoint, floor))

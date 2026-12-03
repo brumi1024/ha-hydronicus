@@ -1285,6 +1285,12 @@ class PlantRuntime:
             and plant.source.supply.outdoor_sensor is not None
         ):
             kinds[plant.source.supply.outdoor_sensor] = SensorKind.AIR
+        if (
+            plant.source is not None
+            and plant.source.supply is not None
+            and plant.source.supply.outlet_sensor is not None
+        ):
+            kinds[plant.source.supply.outlet_sensor] = SensorKind.WATER
         for pump in plant.pumps:
             if pump.supply_temperature is not None:
                 kinds[pump.supply_temperature] = SensorKind.WATER

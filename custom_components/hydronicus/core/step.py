@@ -114,6 +114,7 @@ from .supply import (
     DampedOutdoor,
     curve_temperature,
     outdoor_temperature,
+    staged_decrease,
     supply_target,
     warm_weather,
 )
@@ -179,6 +180,15 @@ RIDE_THROUGH: Final = 60.0
 # How far, in steps of the setpoint's resolution, a heating target must move
 # from the last one Hydronicus proposed before the proposal changes.
 SETPOINT_HYSTERESIS: Final = 0.6
+# A heating decrease written in stages, to keep the setpoint within the
+# source's stop band of its leaving water, reaches its target at the latest
+# this long after its first stage, in seconds: a source whose lowest output
+# exceeds the load never lets its outlet fall, and its setpoint must not stay
+# above the target for that.
+STAGE_LIMIT: Final = 1800.0
+# The outlet and the compressor readings a staged decrease follows are stale
+# this long after their last report, in seconds; a staged decrease needs both.
+STAGE_READING_MAX_AGE: Final = 300.0
 # How often the room trim is stepped while it learns, in seconds, when nothing
 # else asks for an evaluation sooner.
 ROOM_TRIM_INTERVAL: Final = 600.0
@@ -1221,6 +1231,7 @@ class _Evaluation:
                 last_target=state.heating_supply.last_target
                 if plan.heating_target is None
                 else plan.heating_target,
+                staged_since=plan.staged_since,
             ),
             outdoor_damped=state.outdoor_damped if self.outdoor is None else self.outdoor.damped,
             warm_weather=self.warm,
@@ -1379,6 +1390,9 @@ class _Evaluation:
             return "the heating supply setpoint is only proposed"
         if heating.warm_up is not None:
             return "a warm-up holds the heating supply"
+        if heating.state.staged_since is not None:
+            # The setpoint written in the meantime is above what the curve asks.
+            return "the heating supply is lowered in stages"
         dhw = self.state.dhw
         if dhw.disinfect_started is not None or (
             dhw.boost_until is not None and dhw.boost_until > self.now
@@ -1526,6 +1540,15 @@ class _Evaluation:
             if result.warm_up is not None:
                 self.reasons["warm_up"] = warm_up_reason(result)
         return result
+
+    def fresh(self, entity: str, max_age: float) -> float | None:
+        """A numeric sensor's finite value while it reported within ``max_age``, else None."""
+        reading = self.obs.sensors.get(entity)
+        if reading is None or reading.value is None or not isfinite(reading.value):
+            return None
+        if not isfinite(reading.updated) or self.reached(reading.updated + max_age):
+            return None
+        return reading.value
 
     def tank_temperature(self, entity: str) -> float | None:
         """The DHW tank's temperature while it reports, stale like a guard reference."""
@@ -2124,6 +2147,9 @@ class _Plan:
         )
         # The inputs that are unavailable or unknown while the source runs on.
         self.unknown: set[str] = set()
+        # Since when the heating supply is lowered in stages, None while it is not.
+        self.staged_since: float | None = None
+        self.outlet = 0.0
 
     def outputs(self) -> dict[str, OutputTarget]:
         ev, plant = self.ev, self.plant
@@ -2521,12 +2547,15 @@ class _Plan:
                 return None
             value = clamp_fixed(source, max(wanted))
             assert value is not None
+            written = self.staged(value)
             ev.reasons["source_supply"] = (
-                f"fixed supply target {value:.1f} °C"
+                self.staged_reason(written, value)
+                if written != value
+                else f"fixed supply target {value:.1f} °C"
                 if fixed is not None
                 else f"warm-up supply target {value:.1f} °C"
             )
-            return NumericTarget(value, config.tolerance)
+            return NumericTarget(written, config.tolerance)
         proposal = supply_target(
             config,
             self.mode,
@@ -2605,10 +2634,69 @@ class _Plan:
         if self.mode is Mode.COOL and value > config.maximum:
             ev.reasons["source_supply"] = "safe cooling supply temperature exceeds its maximum"
             return None
-        ev.reasons["source_supply"] = f"supply target {value:.1f} °C" + (
-            ev.curve_terms() if self.mode is Mode.HEAT else ""
+        if self.mode is Mode.COOL:
+            ev.reasons["source_supply"] = f"supply target {value:.1f} °C"
+            return NumericTarget(value, config.tolerance)
+        written = self.staged(value)
+        ev.reasons["source_supply"] = (
+            self.staged_reason(written, value)
+            if written != value
+            else f"supply target {value:.1f} °C"
+        ) + ev.curve_terms()
+        return NumericTarget(written, config.tolerance)
+
+    def staged(self, target: float) -> float:
+        """The heating setpoint to write now: ``target``, or a stage on the way down to it.
+
+        With a stop band, a decrease while the compressor is seen running is
+        written only as far as keeps the setpoint within the band of the
+        outlet, so the source does not stop its compressor for it, and follows
+        the outlet down to the target, which it reaches at the latest
+        ``STAGE_LIMIT`` after its first stage. It never rises above the setpoint
+        the source shows or the last one proposed. Missing information writes
+        the target at once: it never stops, releases, or blocks the source.
+        """
+        ev, source = self.ev, self.plant.source
+        assert source is not None and source.supply is not None
+        config = source.supply
+        if (
+            self.mode is not Mode.HEAT
+            or config.stop_band is None
+            or config.outlet_sensor is None
+            or source.compressor_sensor is None
+        ):
+            return target
+        observed = ev.obs.outputs.get(config.entity)
+        if (
+            not isinstance(observed, NumericState)
+            or observed.value is None
+            or not isfinite(observed.value)
+        ):
+            return target
+        last = ev.state.heating_supply.last_target
+        setpoint = observed.value if last is None else min(observed.value, last)
+        if target >= setpoint:
+            return target
+        compressor = ev.fresh(source.compressor_sensor, STAGE_READING_MAX_AGE)
+        outlet = ev.fresh(config.outlet_sensor, STAGE_READING_MAX_AGE)
+        if compressor is None or compressor <= 0 or outlet is None:
+            return target
+        written = staged_decrease(config, target, setpoint, outlet)
+        if written <= target:
+            return target
+        since = ev.state.heating_supply.staged_since
+        since = ev.now if since is None or since > ev.now else since
+        if ev.reached(since + STAGE_LIMIT):
+            return target
+        self.staged_since, self.outlet = since, outlet
+        return written
+
+    def staged_reason(self, written: float, target: float) -> str:
+        """The supply reason while a decrease is written in stages."""
+        return (
+            f"supply target {written:.1f} °C, lowered in stages to {target:.1f} °C "
+            f"while the outlet reads {self.outlet:.1f} °C"
         )
-        return NumericTarget(value, config.tolerance)
 
     def weather_curve_off(self) -> bool:
         """The source's weather curve switch shows off with no call on its way, or it has none."""

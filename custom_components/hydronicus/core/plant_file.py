@@ -58,6 +58,7 @@ from .model import (
     MAX_SENSOR_FALLBACK_DUTY,
     MAX_SENSOR_FALLBACK_PERIOD,
     MAX_SETBACK,
+    MAX_STOP_BAND,
     MAX_WARM_UP_DURATION,
     MAX_WINDOW_DETECTION_CHANGE,
     MAX_WINDOW_DETECTION_MAX_DURATION,
@@ -77,6 +78,7 @@ from .model import (
     MIN_WINDOW_DETECTION_WITHIN,
     RUNS_WITH_SOURCE,
     RUNS_WITH_ZONE,
+    STAGE_MARGIN,
     Aggregation,
     AwayConfig,
     Changeover,
@@ -198,6 +200,8 @@ _SUPPLY_KEYS: Final = (
     "outdoor_fallback",
     "heating_limit",
     "room_influence",
+    "stop_band",
+    "outlet_sensor",
 )
 _ROOM_INFLUENCE_KEYS: Final = (
     "zones",
@@ -223,6 +227,8 @@ _SUPPLY_SPECIAL_KEYS: Final = (
     "outdoor_fallback",
     "heating_limit",
     "room_influence",
+    "stop_band",
+    "outlet_sensor",
 )
 # The supply keys that only work with an outdoor sensor.
 _SUPPLY_OUTDOOR_KEYS: Final = (
@@ -497,6 +503,12 @@ def _weather(value: object, path: str) -> WeatherConfig:
 def _source(value: object, path: str) -> Source:
     source = _mapping(value, path, _SOURCE_KEYS)
     supply = _optional(source, "supply", path, _supply)
+    compressor = _optional(source, "compressor_sensor", path, _entity, _SENSOR_DOMAINS)
+    if supply is not None and supply.stop_band is not None and compressor is None:
+        raise PlantFileError(
+            _join(_join(path, "supply"), "stop_band"),
+            "This needs the source's compressor_sensor, which says the compressor runs.",
+        )
     return Source(
         request=_entity(
             _required(source, "request", path), _join(path, "request"), _SWITCH_DOMAINS
@@ -526,7 +538,7 @@ def _source(value: object, path: str) -> Source:
         write_interval=_optional(source, "write_interval", path, _number, positive=True),
         dhw=_optional(source, "dhw", path, _dhw),
         inhibit_sensor=_optional(source, "inhibit_sensor", path, _entity, _INHIBIT_DOMAINS),
-        compressor_sensor=_optional(source, "compressor_sensor", path, _entity, _SENSOR_DOMAINS),
+        compressor_sensor=compressor,
     )
 
 
@@ -715,6 +727,18 @@ def _supply(value: object, path: str) -> SupplyControl:
     fallback = optional.get("outdoor_fallback")
     if fallback is not None:
         _within(fallback, _join(path, "outdoor_fallback"), low=-50, high=50)
+    stop_band = _optional(document, "stop_band", path, _number, positive=True)
+    outlet_sensor = _optional(document, "outlet_sensor", path, _entity, _SENSOR_DOMAINS)
+    if stop_band is not None:
+        key_path = _join(path, "stop_band")
+        _within(stop_band, key_path, high=MAX_STOP_BAND)
+        margin = STAGE_MARGIN if step is None else step
+        if stop_band <= margin:
+            raise PlantFileError(key_path, f"Must be greater than {margin:g}, the setpoint step.")
+        if outlet_sensor is None:
+            raise PlantFileError(key_path, "This needs an outlet_sensor.")
+    elif outlet_sensor is not None:
+        raise PlantFileError(_join(path, "outlet_sensor"), "This needs a stop_band.")
     influence = (
         _room_influence(document["room_influence"], _join(path, "room_influence"))
         if document.get("room_influence") is not None
@@ -728,6 +752,8 @@ def _supply(value: object, path: str) -> SupplyControl:
         heating_limit=optional.get("heating_limit"),
         room_influence=influence,
         heat_minimum=heat_minimum,
+        stop_band=stop_band,
+        outlet_sensor=outlet_sensor,
         **settings,
     )
 
@@ -1623,6 +1649,7 @@ def entity_paths(plant: Plant) -> dict[str, str]:
         if plant.source.supply is not None:
             bind(plant.source.supply.entity, "source.supply.entity")
             bind(plant.source.supply.outdoor_sensor, "source.supply.outdoor_sensor")
+            bind(plant.source.supply.outlet_sensor, "source.supply.outlet_sensor")
         if plant.source.mode is not None:
             bind(plant.source.mode.entity, "source.mode.entity")
         for switch in plant.source.mode_switches:
