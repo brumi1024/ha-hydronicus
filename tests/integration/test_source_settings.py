@@ -187,3 +187,43 @@ async def test_the_compressor_diagnostics_count_starts_and_cycles(
         await async_advance(hass, freezer, 300, step=60)
     assert hass.states.get(starts).state == "2"
     assert float(hass.states.get(cycle).state) == 10.0
+
+
+async def test_a_heating_decrease_follows_the_outlet_reading_in_stages(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    text = INHIBITED.replace(
+        "  inhibit_sensor: input_boolean.fireplace_heating\n",
+        "  compressor_sensor: sensor.compressor_frequency\n"
+        "  supply: {entity: number.boiler_setpoint, heat_temperature: 30, minimum: 20, "
+        "maximum: 50, step: 1, stop_band: 5, outlet_sensor: sensor.boiler_outlet}\n",
+    )
+    Actuators(hass)
+    for entity in ("switch.boiler", "switch.pump", "switch.valve"):
+        hass.states.async_set(entity, "off")
+    hass.states.async_set("sensor.flat", "19", {"unit_of_measurement": "°C"})
+    hass.states.async_set("number.boiler_setpoint", "38", {"unit_of_measurement": "°C"})
+    hass.states.async_set("sensor.compressor_frequency", "40", {"unit_of_measurement": "Hz"})
+    hass.states.async_set("sensor.boiler_outlet", "100.4", {"unit_of_measurement": "°F"})
+    entry = await async_import(hass, text)
+    await async_call(hass, "select", "select_option", entity_id="select.flat_mode", option="heat")
+    await async_call(hass, "climate", "set_hvac_mode", entity_id="climate.flat", hvac_mode="heat")
+    for _ in range(3):
+        # The sensors report every minute, as the bridge's do, so they stay fresh.
+        for entity, value in (
+            ("sensor.compressor_frequency", "40"),
+            ("sensor.boiler_outlet", "100.4"),
+            ("sensor.flat", "19"),
+        ):
+            hass.states.async_set(
+                entity, value, hass.states.get(entity).attributes, force_update=True
+            )
+        await async_advance(hass, freezer, 60, step=10)
+
+    view = entry.runtime_data.view
+    assert view.observations.sensors["sensor.boiler_outlet"].value == pytest.approx(38.0)
+    supply = view.desired.outputs["number.boiler_setpoint"]
+    assert supply.value == 34.0  # type: ignore[union-attr]
+    assert view.desired.reasons["source_supply"] == (
+        "supply target 34.0 °C, lowered in stages to 30.0 °C while the outlet reads 38.0 °C"
+    )

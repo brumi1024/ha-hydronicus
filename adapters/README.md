@@ -29,6 +29,7 @@ A Plant's source binds these entities; only the request is required.
 | `binary_sensor` | `handover_sensor` | On while the heat pump runs on its own controller. |
 | `binary_sensor` | `running_sensor` | On while the heat pump runs. |
 | `sensor` | `compressor_sensor` | Compressor frequency, for the compressor's starts and cycle length. |
+| `sensor` | `supply.outlet_sensor` | Leaving water temperature, which a staged heating decrease follows. |
 
 [The full example](../docs/examples/full-plant.yaml) shows each key in place.
 

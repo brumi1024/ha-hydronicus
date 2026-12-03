@@ -92,6 +92,8 @@ class HeatingSupplyState:
     warm_until: float | None = None
     warm_to: float | None = None
     warm_zones: tuple[str, ...] = ()
+    # Since when a heating decrease is written in stages, None while it is not.
+    staged_since: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +110,7 @@ class HeatingSupplyState:
             "warm_until": self.warm_until,
             "warm_to": self.warm_to,
             "warm_zones": list(self.warm_zones),
+            "staged_since": self.staged_since,
         }
 
     @classmethod
@@ -132,6 +135,7 @@ class HeatingSupplyState:
             warm_until=number("warm_until"),
             warm_to=number("warm_to"),
             warm_zones=tuple(str(zone) for zone in data.get("warm_zones", ())),
+            staged_since=number("staged_since"),
         )
 
     @property

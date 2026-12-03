@@ -85,6 +85,7 @@ A change made elsewhere, such as the weather curve switched on the Source's own 
 It never commands equipment directly: arming, observation, condensation guards, and hydraulic sequencing remain authoritative.
 A missing or stale outdoor reading blocks an outdoor-compensated heating request, unless the curve names an outdoor fallback; frost protection heats regardless, assuming 0 °C outdoors.
 The owner's offset shifts the heating target, the Room trim shifts it within a limit, and above the heating limit the source does not heat while the zones still circulate.
+With a stop band, a heating decrease is written in stages that follow the Source's outlet down, so the compressor is not stopped by its own setpoint.
 
 ## Room trim
 
