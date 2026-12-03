@@ -196,7 +196,7 @@ async def test_replacing_the_plant_without_the_floor_pump_stops_it_then_heats_ag
     assert status(hass).state == "heating", "the living area calls, so the new Plant heats"
     await async_advance(hass, freezer, 900, step=10)
     restarted = [call for call in actuators.to(SOURCE_REQUEST) if call.short.endswith(":on")]
-    assert restarted and restarted[0].at >= at[SOURCE_REQUEST] + 600, "after its minimum off"
+    assert restarted and restarted[0].at > at[SOURCE_REQUEST], "a new start after the stop"
     assert [call.short for call in actuators.to(FLOOR_PUMP)] == [f"{FLOOR_PUMP}:off"]
     assert [call.short for call in actuators.to(LIVING_FLOOR)] == [f"{LIVING_FLOOR}:off"]
 
@@ -272,7 +272,7 @@ async def test_removing_a_supply_number_never_invents_an_off_value_or_stalls_shu
     from tests.integration.helpers import set_temperature
     from tests.integration.test_review_regressions import PLANT
 
-    source = "source:\n  request: switch.source\n  min_on: 0\n  min_off: 0\n  post_run: 0\n"
+    source = "source:\n  request: switch.source\n  min_on: 0\n  post_run: 0\n"
     text = PLANT.replace(
         "name: Review",
         "name: Review\n" + source + "  supply: {entity: number.supply, heat_temperature: 35}",

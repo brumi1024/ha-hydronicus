@@ -14,7 +14,6 @@ source:
   mode: {entity: select.heat_pump_mode, heat: Heat, cool: Cool}
   post_run: 180
   min_on: 600
-  min_off: 600
 pumps:
   heat_pump:
     driven_by: source                      # the heat pump's own circulator

@@ -28,7 +28,6 @@ source:
   request: {REQUEST}
   name: Heat pump
   min_on: 0
-  min_off: 0
   weather_curve: {{switch: {CURVE}}}
   supply:
     entity: {SUPPLY}

@@ -112,7 +112,6 @@ SETTING_ROLES: Final = frozenset(
 DEFAULT_MODE_DWELL: Final = 3600.0
 DEFAULT_POST_RUN: Final = 180.0
 DEFAULT_MIN_ON: Final = 600.0
-DEFAULT_MIN_OFF: Final = 600.0
 # A digital thermostat holds each demand decision this long, in seconds, so a
 # short dip does not open a slow thermoelectric valve, which takes about three
 # minutes, and close it again before its pump ever starts.
@@ -544,7 +543,6 @@ class Source:
     mode_switches: tuple[ModeSwitch, ...] = ()
     post_run: float = DEFAULT_POST_RUN
     min_on: float = DEFAULT_MIN_ON
-    min_off: float = DEFAULT_MIN_OFF
     name: str | None = None
     running_sensor: str | None = None
     supply: SupplyControl | None = None
@@ -991,7 +989,6 @@ class HoldKind(StrEnum):
     SOURCE_MIN_ON = "source_min_on"
     MIN_ON = "min_on"
     HOLD_AFTER_DEMAND = "hold_after_demand"
-    MIN_OFF = "min_off"
     POST_RUN = "post_run"
     FEEDBACK = "feedback"
     MODE_DWELL = "mode_dwell"

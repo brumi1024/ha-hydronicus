@@ -52,7 +52,7 @@ zones:
 BOILER: Final = """
 hydronicus: 2
 name: Flat
-source: {request: switch.boiler_request, post_run: 0, min_on: 0, min_off: 0}
+source: {request: switch.boiler_request, post_run: 0, min_on: 0}
 pumps:
   circulator: {switch: switch.circulator_pump, overrun: 60}
 zones:
@@ -109,7 +109,6 @@ source:
   mode: {entity: select.source_mode, heat: Heat, cool: Cool}
   post_run: 120
   min_on: 0
-  min_off: 0
 pumps:
   primary: {driven_by: source, min_flow_loops: [room.ceiling]}
   floor: {switch: switch.floor_pump, overrun: 60, supply_temperature: sensor.floor_supply}
@@ -194,7 +193,6 @@ source:
     curve_number: {entity: number.midea_heat_pump_weather_curve_number}
   post_run: 0
   min_on: 1500
-  min_off: 720
   heat_sink_loops: [living_area.floor, living_area.ceiling, basement.ceiling, bedroom_area.ceiling]
   hold_after_demand: 14400
   heat_sink_overshoot: 0.5

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from custom_components.hydronicus.core.model import HoldKind, Mode, OptionTarget, Plant
+from custom_components.hydronicus.core.model import Mode, OptionTarget, Plant
 from custom_components.hydronicus.core.step import (
     RIDE_THROUGH,
     NumericState,
@@ -39,7 +39,6 @@ source:
   mode: {entity: select.hp_mode, heat: Heat, cool: Cool}
   post_run: 0
   min_on: 1500
-  min_off: 720
   health_sensor: binary_sensor.link
   handover_sensor: binary_sensor.handover
   heat_sink_loops: [living.ceiling]
@@ -170,7 +169,6 @@ def test_a_release_of_a_long_outage_is_withdrawn_when_the_request_returns_on() -
     assert desired.reasons["source"] == "requested"
     assert desired.source_request is True
     assert desired.outputs[REQUEST] == ON
-    assert all(hold.kind is not HoldKind.MIN_OFF for hold in desired.holds)
     assert state.source_request is True
     assert state.source_observed_changed == SINCE, "no new start: min_on counts from the real one"
 
@@ -318,22 +316,23 @@ def test_a_mode_write_still_pending_releases() -> None:
     assert desired.source_request is False
 
 
-def test_a_request_seen_off_still_waits_its_minimum_off_time() -> None:
+def test_a_request_seen_off_starts_anew_once_its_cause_has_cleared() -> None:
     state = running()
     released, desired, _ = step(PLANT, heating(health=False), state, LOST)
     assert desired.outputs[REQUEST] == OFF
     off = ("switch.living_valve", "switch.circulation_pump")
-    seen_off = heating(on=off)
-    seen_off = replace(
-        seen_off,
-        outputs={**seen_off.outputs, REQUEST: SwitchState(False, LOST + 1.0)},
+    faulty = heating(on=off, health=False)
+    faulty = replace(
+        faulty,
+        outputs={**faulty.outputs, REQUEST: SwitchState(False, LOST + 1.0)},
     )
-    state, desired, _ = step(PLANT, seen_off, released, LOST + 1.0)
-    assert desired.source_request is False
+    state, desired, _ = step(PLANT, faulty, released, LOST + 1.0)
+    assert desired.source_request is False, "the fault still stands"
+    seen_off = replace(heating(on=off), outputs=faulty.outputs)
     state, desired, _ = step(PLANT, seen_off, state, LOST + 5.0)
-    assert desired.source_request is False
-    assert desired.reasons["source"] == "held off for its minimum off time"
-    assert any(hold.kind is HoldKind.MIN_OFF for hold in desired.holds)
+    assert desired.source_request is True
+    assert desired.reasons["source"] == "requested"
+    assert state.source_changed == LOST + 5.0, "a new start: no rest is added to the stop"
 
 
 def test_a_request_of_unknown_state_keeps_waiting_for_the_stop() -> None:

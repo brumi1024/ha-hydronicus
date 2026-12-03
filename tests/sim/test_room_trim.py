@@ -48,7 +48,6 @@ source:
   request: {REQUEST}
   post_run: 0
   min_on: 0
-  min_off: 0
   supply:
     entity: {SUPPLY}
     outdoor_sensor: sensor.slow_outdoor

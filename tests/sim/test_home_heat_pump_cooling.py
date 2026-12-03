@@ -32,7 +32,6 @@ REACTION = 15.0
 OPENING = 15.0
 WRITE_INTERVAL = 300.0
 MIN_ON = 1500.0
-MIN_OFF = 720.0
 DWELL = 7200.0
 CEILINGS = (BASEMENT_CEILING, BEDROOM_CEILING, LIVING_CEILING)
 ZONES = ("basement", "bedroom_area", "living_area")
@@ -110,7 +109,7 @@ def test_a_humid_afternoon_raises_the_setpoint_then_the_guard_and_the_cutoff_blo
     sim.set_sensor(HEAT_PUMP_WATER_OUTLET, 21.0)
     resumed = sim.run_until_true(
         lambda: _cooling(sim),
-        GUARD_MIN_BLOCKED + MIN_OFF + OPENING + 6 * REACTION,
+        GUARD_MIN_BLOCKED + WRITE_INTERVAL + OPENING + 6 * REACTION,
         "the ceilings cool again on 21 °C water once the guard releases",
     )
     assert resumed >= GUARD_MIN_BLOCKED
@@ -148,7 +147,7 @@ def test_a_stale_reference_stops_the_cooling() -> None:
     sim.set_sensor_stale(HEAT_PUMP_WATER_OUTLET, False)
     sim.run_until_true(
         lambda: _cooling(sim),
-        GUARD_MIN_BLOCKED + MIN_OFF + OPENING + 6 * REACTION,
+        GUARD_MIN_BLOCKED + WRITE_INTERVAL + OPENING + 6 * REACTION,
         "cooling resumes once Tw_out reports again",
     )
 
@@ -168,7 +167,7 @@ def test_a_handover_while_cooling_stops_the_heat_pump_and_raises_nothing() -> No
     sim.handover(False)
     sim.run_until_true(
         lambda: _cooling(sim),
-        MIN_OFF + 6 * REACTION,
+        OPENING + 6 * REACTION,
         "back in control, Hydronicus cools again for the zones that still call",
     )
 

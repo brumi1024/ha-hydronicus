@@ -121,7 +121,6 @@ source:
   request: switch.boiler
   name: Heat pump
   min_on: 0
-  min_off: 0
   inhibit_sensor: input_boolean.fireplace_heating
 pumps:
   pump: {switch: switch.pump}

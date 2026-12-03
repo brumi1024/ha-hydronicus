@@ -31,13 +31,13 @@ it as if nothing happened, and the evaluation is due again when the grace ends.
 A device whose connection drops for a second, as a Shelly's does now and then,
 would otherwise read as a valve that may have closed or a pump that may have
 stopped, so every loop it serves loses its path and the source is released, and
-a heat pump pays for that second with a compressor stop, its minimum off time,
-and a pump restart from standstill. The reconciler sends an unavailable output
-nothing whatever the plan, and the runtime's output memory keeps the ``since``
-of an output that returns showing what it showed before, so a valve that comes
-back open is still ready. Past the grace the output is what it shows,
-unavailable, and every rule that fails closed on it applies; a value it never
-showed, a valve still moving, and a missing entity get no grace.
+a heat pump pays for that second with a compressor stop and a pump restart from
+standstill. The reconciler sends an unavailable output nothing whatever the
+plan, and the runtime's output memory keeps the ``since`` of an output that
+returns showing what it showed before, so a valve that comes back open is still
+ready. Past the grace the output is what it shows, unavailable, and every rule
+that fails closed on it applies; a value it never showed, a valve still moving,
+and a missing entity get no grace.
 
 The grace trusts a pump that really stopped for up to a minute against a source
 that may still run. That is shorter than the default post-run, through which a
@@ -175,7 +175,7 @@ TICK: Final = 0.001
 # reconnect, and short against every timer it could mislead: a valve's opening
 # time and a pump's overrun run for minutes, so a valve that really closed in it
 # leaves its pump against a shut loop no longer than an overrun does, and the
-# source's minimum on and off times run for ten.
+# source's minimum on time runs for ten.
 RIDE_THROUGH: Final = 60.0
 # How far, in steps of the setpoint's resolution, a heating target must move
 # from the last one Hydronicus proposed before the proposal changes.
@@ -2931,8 +2931,8 @@ class _Plan:
             return False
         if state.source_release_pending and ev.surely_on(source.request):
             # The release was never carried out and its cause has cleared: the
-            # source runs on, a continuation rather than a start, so neither the
-            # start threshold nor the minimum off time applies.
+            # source runs on, a continuation rather than a start, so the start
+            # threshold does not apply.
             reasons["source"] = "requested"
             return True
         if source.start_threshold is not None:
@@ -2944,13 +2944,6 @@ class _Plan:
                 return False
         if ev.source_observed is not False and state.source_observed is not None:
             reasons["source"] = "waiting for the source request to stop"
-            return False
-        if (
-            ev.source_observed is False
-            and ev.source_observed_changed is not None
-            and ev.held("source", HoldKind.MIN_OFF, ev.source_observed_changed + source.min_off)
-        ):
-            reasons["source"] = "held off for its minimum off time"
             return False
         reasons["source"] = "requested"
         return True

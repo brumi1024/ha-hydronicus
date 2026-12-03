@@ -38,14 +38,12 @@
               "mode_dwell": "Mode dwell",
               "post_run": "Source post-run",
               "min_on": "Source minimum on time",
-              "min_off": "Source minimum off time",
               "feedback_timeout": "Source feedback timeout"
             },
             "data_description": {
               "mode_dwell": "After a change between heating and cooling, how long the Plant waits before the new mode starts.",
               "post_run": "How long the source keeps its pumps running after its request ends. Loops stay open for them.",
               "min_on": "The shortest time the source request stays on.",
-              "min_off": "The shortest time the source request stays off.",
               "feedback_timeout": "How long the source request may run before configured source and source-driven pump running or flow sensors must confirm operation."
             }
           },

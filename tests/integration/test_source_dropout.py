@@ -20,7 +20,6 @@ source:
   request: switch.source
   mode: {entity: select.hp_mode, heat: Heat, cool: Cool}
   min_on: 3600
-  min_off: 600
   post_run: 0
   health_sensor: binary_sensor.link
   supply: {entity: number.supply, heat_temperature: 35}"""

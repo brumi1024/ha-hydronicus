@@ -37,7 +37,6 @@ from .model import (
     DEFAULT_HEAT_SINK_OVERSHOOT,
     DEFAULT_MAX_AGE,
     DEFAULT_MAX_HUMIDITY,
-    DEFAULT_MIN_OFF,
     DEFAULT_MIN_ON,
     DEFAULT_MODE_DWELL,
     DEFAULT_OPENING_TIME,
@@ -143,7 +142,6 @@ _SOURCE_KEYS: Final = (
     "mode_switches",
     "post_run",
     "min_on",
-    "min_off",
     "running_sensor",
     "supply",
     "weather_curve",
@@ -517,7 +515,6 @@ def _source(value: object, path: str) -> Source:
         mode_switches=_optional(source, "mode_switches", path, _mode_switches) or (),
         post_run=_number(source.get("post_run", DEFAULT_POST_RUN), _join(path, "post_run")),
         min_on=_number(source.get("min_on", DEFAULT_MIN_ON), _join(path, "min_on")),
-        min_off=_number(source.get("min_off", DEFAULT_MIN_OFF), _join(path, "min_off")),
         feedback_timeout=_number(
             source.get("feedback_timeout", 300.0), _join(path, "feedback_timeout"), positive=True
         ),
@@ -1887,7 +1884,6 @@ def _export_source(source: Source) -> dict[str, Any]:
         document["warm_up"] = _export_changed(source.warm_up, WarmUp(), _WARM_UP_KEYS)
     document["post_run"] = _export_number(source.post_run)
     document["min_on"] = _export_number(source.min_on)
-    document["min_off"] = _export_number(source.min_off)
     if source.feedback_timeout != 300.0:
         document["feedback_timeout"] = _export_number(source.feedback_timeout)
     document |= _export_set(source, ("running_sensor", "health_sensor", "handover_sensor"))

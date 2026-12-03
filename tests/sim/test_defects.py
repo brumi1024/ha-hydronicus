@@ -343,32 +343,6 @@ zones:
     assert any(on and t >= stopped + 300 for t, on in sim.switched("switch.heat"))
 
 
-def test_source_minimum_off_time_survives_an_ignored_shutdown() -> None:
-    configured = plant(
-        BOILER.replace("min_off: 0", "min_off: 300")
-        .replace("overrun: 60", "overrun: 0")
-        .replace(
-            "temperature: [sensor.flat_temperature]",
-            "temperature: [sensor.flat_temperature]\n"
-            "    thermostat: {digital: {min_on: 0, min_off: 0}}",
-        )
-    )
-    sim = Sim(configured, mode=Mode.HEAT)
-    sim.set_zone_temperature("flat", 18)
-    sim.run_until_true(lambda: sim.world.requested, 200, "source starts")
-    sim.fault("switch.boiler_request", FaultKind.TIMEOUT, 610)
-    sim.set_zone_temperature("flat", 25)
-    sim.run_for(610)
-    assert sim.world.requested
-    sim.world.set_switch("switch.boiler_request", False)
-    stopped = sim.t
-    sim.set_zone_temperature("flat", 18)
-    sim.run_for(299)
-    assert not sim.world.requested
-    sim.run_until_true(lambda: sim.world.requested, 20, "source restarts after actual off interval")
-    assert sim.switched("switch.boiler_request")[-1][0] - stopped >= 300
-
-
 def test_source_waits_for_numeric_output_retries_and_observed_confirmation() -> None:
     configured = plant(
         BOILER.replace(
@@ -402,7 +376,6 @@ source:
   request: switch.source
   running_sensor: binary_sensor.source_running
   min_on: 0
-  min_off: 0
   post_run: 0
 pumps:
   primary: {driven_by: source, min_flow_loops: [room.floor]}

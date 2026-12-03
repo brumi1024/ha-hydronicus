@@ -113,16 +113,19 @@ The source is reached only through generic entities, so Hydronicus does not know
 - optional **DHW** switch and target, owned by Hydronicus, with boosts, a schedule, and a disinfection cycle proven by the tank sensor;
 - optional feedback: running, health, handover, inhibit, and compressor sensors, and a minimum interval between writes.
 
-The source keeps minimum on and off times from observed request transitions, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
+The source keeps a minimum on time from its observed start, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
+It has no minimum off time: once its request is seen off, it is requested again as soon as a ready loop calls.
+A source with a controller of its own spaces its compressor starts itself, and a request held off on top of that only adds a cold restart.
+What still spaces two runs is the minimum on time, each digital thermostat's own minimum on and off times, and a `write_interval` where a bridge needs one.
 
 A source that Hydronicus requests is released only on positive evidence, never for missing information.
 A health sensor that reports a fault, a mode select that shows another option, a mode switch in the wrong state, and a write still on its way release it at once.
 A health sensor, a mode select, a mode switch, or a heating supply number that is unavailable or unknown only keeps a source at rest from starting; one that runs goes on, and the status names the missing input until it reports.
 What protects against damage still fails closed: in cooling an unavailable supply number releases the request, since cooling keeps its whole lower bound, and the condensation guards block on any missing input.
-A release that is not carried out yet, with the request still seen on, is withdrawn once its cause clears: that is a continuation, not a start, so the minimum off time and the start threshold do not apply and the minimum on time keeps counting from the real start.
+A release that is not carried out yet, with the request still seen on, is withdrawn once its cause clears: that is a continuation, not a start, so the start threshold does not apply and the minimum on time keeps counting from the real start.
 A cause that goes missing has not cleared: a release decided on evidence, such as a health fault or a select that showed another option, stands while that input is unavailable or unknown, and the request is still asked to turn off until the input reads good again.
 Only a release that came from losing the request switch past its grace is withdrawn while other inputs are still missing, since Hydronicus then decided nothing.
-Once the request is seen off, the minimum off time applies as always.
+Once the request is seen off, the next request is a new start: the start threshold applies and the minimum on time counts anew.
 
 ## Adapters
 

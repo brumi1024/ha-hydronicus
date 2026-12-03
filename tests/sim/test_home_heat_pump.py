@@ -34,7 +34,6 @@ REACTION = 15.0
 OPENING = 15.0
 OVERRUN = 240.0
 MIN_ON = 1500.0
-MIN_OFF = 720.0
 # The digital thermostats' target is 21 °C and the heat sink overshoot 0.5 K, so a
 # zone at 21.2 °C is satisfied with room for heat, and one at 21.5 °C is full.
 WARM = 21.5
@@ -253,7 +252,7 @@ def test_the_heat_pump_never_runs_with_every_valve_closed() -> None:
     sim.always_for(lambda: _requested_or_open(sim), MIN_ON + OVERRUN, "and while it winds down")
 
 
-def test_the_heat_pump_rests_for_its_minimum_off_time() -> None:
+def test_a_stopped_heat_pump_starts_again_with_its_next_write() -> None:
     sim = _house()
     requested = _heat_basement(sim)
     sim.run_until(requested + MIN_ON + 60.0)
@@ -263,18 +262,13 @@ def test_the_heat_pump_rests_for_its_minimum_off_time() -> None:
     )
 
     sim.set_zone_temperature("bedroom_area", COLD)
-    sim.always_for(
-        lambda: not sim.is_on(HEAT_PUMP_REQUEST),
-        released + MIN_OFF - sim.t - REACTION,
-        "the heat pump rests while the bedroom's loop already runs",
-    )
-    assert sim.is_on(BEDROOM_CEILING) and sim.is_on(FLOOR_PUMP)
     again = sim.run_until_true(
         lambda: sim.is_on(HEAT_PUMP_REQUEST),
-        3 * REACTION,
-        "the heat pump starts again after its minimum off time",
+        WRITE_INTERVAL + 3 * REACTION,
+        "the heat pump starts again as soon as its bridge takes a write, with no rest added",
     )
-    assert again >= released + MIN_OFF
+    assert again >= released + WRITE_INTERVAL - REACTION, "only the write interval spaces them"
+    assert sim.is_on(BEDROOM_CEILING) and sim.is_on(FLOOR_PUMP)
 
 
 def test_a_health_fault_stops_the_heat_pump_at_once_and_keeps_it_off() -> None:
@@ -481,7 +475,7 @@ def test_arming_the_heat_pump_found_heating_takes_it_over_without_a_stop() -> No
     assert sim.is_on(HEAT_PUMP_REQUEST)
 
     sim.set_armed(home.outputs())
-    sim.run_for(MIN_ON + MIN_OFF)
+    sim.run_for(2 * MIN_ON)
 
     assert sim.switched(HEAT_PUMP_REQUEST) == [], "arming a running heat pump stops nothing"
     assert sim.calls_to(HEAT_PUMP_REQUEST) == []

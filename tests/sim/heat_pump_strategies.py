@@ -56,7 +56,6 @@ def strategy(
     hold: float | None = None,
     overshoot: float | None = None,
     sinks: str = FLOOR,
-    min_off: float = 720.0,
 ) -> Plant:
     """The heat pump as the source, released per call or held after demand."""
     lines = [
@@ -66,7 +65,6 @@ def strategy(
         "  request: switch.home_heat_pump_heating",
         "  post_run: 0",
         "  min_on: 1500",
-        f"  min_off: {min_off:g}",
         f"  heat_sink_loops: {sinks}",
         "  health_sensor: binary_sensor.home_heat_pump_modbus_healthy",
     ]
@@ -87,7 +85,6 @@ class Strategy:
 STRATEGIES: Final = (
     Strategy("today: no source", today()),
     Strategy("a: request per call", strategy()),
-    Strategy("a: rest 30 min", strategy(min_off=1800.0)),
     Strategy("b: always on, floor sink", strategy(hold=604800.0, overshoot=99.0)),
     Strategy("c: hold 4 h, floor, +0.5 K", strategy(hold=14400.0, overshoot=0.5)),
     Strategy("c: hold 4 h, all loops, +0.5 K", strategy(hold=14400.0, overshoot=0.5, sinks=ALL)),
