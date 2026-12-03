@@ -111,6 +111,34 @@ async def test_control_off_runs_the_off_sequence_then_only_observes(
     assert proposed["switch.home_basement_ceiling_heating_valve"] is True
 
 
+async def test_control_on_takes_over_a_heat_pump_found_heating(
+    hass: HomeAssistant, actuators: Actuators, freezer: FrozenDateTimeFactory
+) -> None:
+    """Its own controller ran the heat pump into the living area's ceiling before going live."""
+    reference_world(hass, on=[SOURCE_REQUEST, LIVING_CEILING])
+    entry = await async_import(hass, REFERENCE_PLANT.replace("mode_dwell: 3600", "mode_dwell: 60"))
+    await async_set_options(hass, entry, armed=REFERENCE_OUTPUTS, control=False)
+    await async_call_for_heat(hass)
+    # The ceilings cool, so the heat pump must have been seen heating for the dwell.
+    await async_advance(hass, freezer, 300, step=5)
+    assert actuators.calls == []
+    # The Dry run's own sequence stopped the heat pump it found, but only as a proposal.
+    assert hass.states.get("sensor.home_status").attributes["proposed"][SOURCE_REQUEST] is False
+
+    await async_call(hass, "switch", "turn_on", entity_id="switch.home_control_equipment")
+    assert hass.states.get("sensor.home_status").state == "heating"
+    await async_advance(hass, freezer, 400, step=5)
+
+    assert actuators.to(SOURCE_REQUEST) == [], "the request is written neither off nor on"
+    assert actuators.to(LIVING_CEILING) == []
+    assert hass.states.get(SOURCE_REQUEST).state == "on"
+    assert hass.states.get("sensor.home_status").state == "heating"
+    assert hass.states.get("switch.home_control_equipment").attributes["live"] is True
+    # What the Dry run had only proposed is now really started.
+    assert {f"{LIVING_FLOOR}:on", f"{FLOOR_PUMP}:on", f"{TOWEL_PUMP}:on"} <= set(actuators.shorts())
+    assert not any(short.endswith(":off") for short in actuators.shorts())
+
+
 async def test_dry_run_records_proposals_and_advances_them_as_if_live(
     hass: HomeAssistant, actuators: Actuators, freezer: FrozenDateTimeFactory
 ) -> None:

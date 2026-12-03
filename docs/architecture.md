@@ -160,6 +160,16 @@ Hydronicus commands an output only while it is **armed** and **Control equipment
 A new Plant has nothing armed and control off, and runs in **Dry run**: it sends nothing, records each command it would send as proposed, and treats the proposal as followed, so the sequence advances just as it would for real.
 Dry run checks the configuration and the sequence, not the plant: it simulates no water, pressure, or temperature.
 
+Turning **Control equipment** on starts from rest.
+A Dry run's sequence was only proposed, and the outputs it finds on have a history Hydronicus does not know, so whatever flows is stopped and the mode starts a whole mode dwell after that flow ended.
+One case is certain from the outputs alone and is taken over instead, because a stop is a cold restart for a heat pump: a source found heating.
+Its request is seen on, its mode select and mode switches show heating, and a heating loop is ready with its pump seen running.
+Where a loop of the Plant cools, the source also needs a mode select and must have heated for the mode dwell, so that no cooling flow can have ended within it.
+Hydronicus then goes on from what it finds, as it does when an output is armed while it runs: the minimum on time counts from the source's real start, and every later decision, a release included, is the usual one.
+Cooling is never taken over.
+
+Turning **Control equipment** off stops the equipment in order and at once, without waiting for the source's minimum on time, so switching it off and straight on again stops the source and starts it anew.
+
 ## Lifecycle
 
 Reload, unload, removal, and Home Assistant stop never send a command, and the equipment stays as it is while Hydronicus is not running.

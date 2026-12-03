@@ -712,6 +712,66 @@ def _physical_flow_possible(plant: Plant, obs: Observations) -> bool:
     )
 
 
+def _found_heating(plant: Plant, obs: Observations, now: float) -> bool:
+    """Whether the outputs show the source heating as Hydronicus itself would run it.
+
+    Going live from Dry run then takes it over instead of starting from rest.
+    Only what the outputs show now counts, and since when: the request on with
+    no call on its way, the mode select and every switch that follows the mode
+    in heating, and a heating loop that is ready with its pump seen running.
+    Where a loop cools, the source also needs a mode select to show its mode,
+    and must have heated for the mode dwell, so that no cooling flow can have
+    ended within it. Cooling is never taken over.
+    """
+    source = plant.source
+    if source is None or obs.mode is not Mode.HEAT or obs.sent:
+        return False
+    shows: list[tuple[str, OutputTarget]] = [(source.request, ON)]
+    if source.mode is not None:
+        shows.append((source.mode.entity, OptionTarget(source.mode.heat)))
+    shows.extend(
+        (switch.entity, SwitchTarget(Mode.HEAT in switch.modes)) for switch in source.mode_switches
+    )
+    if not all(satisfies(obs.outputs.get(entity), target) for entity, target in shows):
+        return False
+    if any(loop.cools for loop in plant.all_loops):
+        if source.mode is None:
+            return False
+        heating_since = max(
+            obs.outputs[entity].since for entity in (source.request, source.mode.entity)
+        )
+        if now < heating_since + plant.mode_dwell:
+            return False
+    return any(_carries_heat(plant, loop, obs, now) for loop in plant.all_loops)
+
+
+def _carries_heat(plant: Plant, loop: Loop, obs: Observations, now: float) -> bool:
+    """A heating loop found ready, with its pump seen running and confirmed by its feedback.
+
+    Its valves have been open for their opening time or their readiness sensors
+    confirm them, as ``_Evaluation.valve_ready`` asks of a State that knows nothing.
+    """
+    if Mode.HEAT not in loop.modes:
+        return False
+    for valve in loop.valves:
+        observed = obs.outputs.get(valve.entity)
+        if observed is None or not satisfies(observed, ON):
+            return False
+        confirmed = valve.readiness is not None and (
+            (readiness := obs.readiness.get(valve.readiness)) is not None and readiness.on is True
+        )
+        if not confirmed and now < observed.since + valve.opening_time:
+            return False
+    pump = plant.pump(loop.pump)
+    if pump.switch is not None and not satisfies(obs.outputs.get(pump.switch), ON):
+        return False
+    return all(
+        (seen := obs.readiness.get(entity)) is not None and seen.on is True
+        for entity in (pump.running_sensor, pump.flow_sensor)
+        if entity is not None
+    )
+
+
 def step(
     plant: Plant, observations: Observations, state: State, now: float
 ) -> tuple[State, Desired, float | None]:
@@ -762,16 +822,27 @@ class _Evaluation:
         kept.update(pump.switch for pump in plant.pumps if pump.switch is not None)
         if plant.source is not None:
             kept.add(plant.source.request)
+        going_live = obs.control and state.dry_run
+        # What a Dry run knows of an output may be its own proposal, so none of
+        # it rides through going live.
         outputs, self.known_outputs, riding = _ride_through(
-            obs.outputs, state.known_outputs, now, frozenset(kept)
+            obs.outputs, {} if going_live else state.known_outputs, now, frozenset(kept)
         )
         obs = replace(obs, outputs=outputs)
         physical_flow_seen = state.physical_flow_seen or _physical_flow_possible(plant, obs)
         # A State that has never observed the source, such as one that a lost
         # store replaced, finds a running source as it is: its minimum on time
-        # counts from the observed start. Going live from Dry run starts from rest.
-        self.source_unknown = state.source_observed is None and not (obs.control and state.dry_run)
-        if obs.control and state.dry_run:
+        # counts from the observed start. Going live from Dry run decides below.
+        self.source_unknown = state.source_observed is None and not going_live
+        if going_live:
+            # Nothing a Dry run recorded can authorize actuation, and what flows
+            # has a history it does not know, so going live starts from rest:
+            # real flow stops, and the mode starts a whole dwell after it. One
+            # case is certain from the outputs alone and is taken over instead,
+            # since a stop is a cold restart for a heat pump: a source found
+            # heating. Its mode, its request, and its minimum on time are then
+            # what the outputs show, and every later decision is the usual one.
+            heating = _found_heating(plant, obs, now)
             # An output observed off since before the dwell is already safe.
             # Otherwise its real flow must stop before a new dwell can begin.
             ends: list[float] = []
@@ -805,11 +876,11 @@ class _Evaluation:
             settled = len(ends) == len(physical) + len(feedback)
             state = replace(
                 state,
-                mode=Mode.OFF,
-                last_mode=Mode.OFF,
+                mode=Mode.HEAT if heating else Mode.OFF,
+                last_mode=Mode.HEAT if heating else Mode.OFF,
                 flowing=not settled,
                 flow_ended=max(ends, default=now) if settled and physical_flow_seen else None,
-                source_request=False,
+                source_request=heating,
                 source_changed=None,
                 source_observed=None,
                 source_observed_changed=None,
@@ -818,7 +889,7 @@ class _Evaluation:
                 exercise=None,
                 overruns={},
                 ready={},
-                commissioning=physical_flow_seen,
+                commissioning=physical_flow_seen and not heating,
                 winding=(
                     frozenset((plant.source.request,))
                     if plant.source is not None and physical_flow_seen
