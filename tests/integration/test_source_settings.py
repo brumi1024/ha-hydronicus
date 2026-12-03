@@ -1,4 +1,4 @@
-"""The source in Home Assistant: its DHW entities and boost actions, the inhibit, and no load."""
+"""The source in Home Assistant: DHW entities and boosts, the inhibit, compressor diagnostics."""
 
 from __future__ import annotations
 
