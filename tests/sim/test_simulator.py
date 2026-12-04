@@ -30,6 +30,7 @@ from custom_components.hydronicus.core.reconcile import (
     step_view,
 )
 from custom_components.hydronicus.core.step import (
+    CONTROL_GRACE,
     DemandState,
     GuardState,
     Observations,
@@ -343,6 +344,8 @@ def test_invariant_1_allows_the_off_sequence_after_control_turns_off(scripted: S
     sim.run_for(1.0)
     scripted.send(sim, "switch.room_floor_valve", OFF)
     sim.run_for(1.0)
+    assert not sim.checker.dry, "Control equipment switched off keeps the Plant live for its grace"
+    sim.run_for(CONTROL_GRACE)
     assert sim.checker.dry
     scripted.send(sim, "switch.room_floor_valve", OFF)
     with _violation(1):

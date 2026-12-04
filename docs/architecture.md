@@ -113,16 +113,19 @@ The source is reached only through generic entities, so Hydronicus does not know
 - optional **DHW** switch and target, owned by Hydronicus, with boosts, a schedule, and a disinfection cycle proven by the tank sensor;
 - optional feedback: running, health, handover, inhibit, and compressor sensors, and a minimum interval between writes.
 
-The source keeps minimum on and off times from observed request transitions, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
+The source keeps a minimum on time from its observed start, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
+It has no minimum off time: once its request is seen off, it is requested again as soon as a ready loop calls.
+A source with a controller of its own spaces its compressor starts itself, and a request held off on top of that only adds a cold restart.
+What still spaces two runs is the minimum on time, each digital thermostat's own minimum on and off times, and a `write_interval` where a bridge needs one.
 
 A source that Hydronicus requests is released only on positive evidence, never for missing information.
 A health sensor that reports a fault, a mode select that shows another option, a mode switch in the wrong state, and a write still on its way release it at once.
 A health sensor, a mode select, a mode switch, or a heating supply number that is unavailable or unknown only keeps a source at rest from starting; one that runs goes on, and the status names the missing input until it reports.
 What protects against damage still fails closed: in cooling an unavailable supply number releases the request, since cooling keeps its whole lower bound, and the condensation guards block on any missing input.
-A release that is not carried out yet, with the request still seen on, is withdrawn once its cause clears: that is a continuation, not a start, so the minimum off time and the start threshold do not apply and the minimum on time keeps counting from the real start.
+A release that is not carried out yet, with the request still seen on, is withdrawn once its cause clears: that is a continuation, not a start, so the start threshold does not apply and the minimum on time keeps counting from the real start.
 A cause that goes missing has not cleared: a release decided on evidence, such as a health fault or a select that showed another option, stands while that input is unavailable or unknown, and the request is still asked to turn off until the input reads good again.
 Only a release that came from losing the request switch past its grace is withdrawn while other inputs are still missing, since Hydronicus then decided nothing.
-Once the request is seen off, the minimum off time applies as always.
+Once the request is seen off, the next request is a new start: the start threshold applies and the minimum on time counts anew.
 
 ## Adapters
 
@@ -156,6 +159,19 @@ The source's other inputs get no such grace and need none: missing information n
 Hydronicus commands an output only while it is **armed** and **Control equipment** is on.
 A new Plant has nothing armed and control off, and runs in **Dry run**: it sends nothing, records each command it would send as proposed, and treats the proposal as followed, so the sequence advances just as it would for real.
 Dry run checks the configuration and the sequence, not the plant: it simulates no water, pressure, or temperature.
+
+Turning **Control equipment** on starts from rest.
+A Dry run's sequence was only proposed, and the outputs it finds on have a history Hydronicus does not know, so whatever flows is stopped and the mode starts a whole mode dwell after that flow ended.
+One case is certain from the outputs alone and is taken over instead, because a stop is a cold restart for a heat pump: a source found heating.
+Its request is seen on, its mode select and mode switches show heating, and a heating loop is ready with its pump seen running.
+Where a loop of the Plant cools, the source also needs a mode select and must have heated for the mode dwell, so that no cooling flow can have ended within it.
+Hydronicus then goes on from what it finds, as it does when an output is armed while it runs: the minimum on time counts from the source's real start, and every later decision, a release included, is the usual one.
+Cooling is never taken over.
+
+Turning **Control equipment** off keeps a live Plant running for a 60-second grace before its off sequence starts.
+In the grace the Plant goes on as under control, every guard included, but nothing starts the source, so switching it straight on again stops nothing.
+The off sequence then stops the equipment in order, without waiting for the source's minimum on time.
+Only the switch gets the grace: a configuration that is not valid, or a previous Plant that must stop, starts the off sequence at once, and an off sequence that has started never waits again.
 
 ## Lifecycle
 

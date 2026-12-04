@@ -24,7 +24,6 @@ from ..core.model import (
     DEFAULT_EXERCISE_RUN,
     DEFAULT_FROST_PROTECTION,
     DEFAULT_MAX_HUMIDITY,
-    DEFAULT_MIN_OFF,
     DEFAULT_MIN_ON,
     DEFAULT_MODE_DWELL,
     DEFAULT_OPENING_TIME,
@@ -194,7 +193,6 @@ def plant_values(document: Mapping[str, Any]) -> dict[str, Any]:
             "mode_dwell": document.get("mode_dwell", DEFAULT_MODE_DWELL),
             "post_run": source.get("post_run", DEFAULT_POST_RUN),
             "min_on": source.get("min_on", DEFAULT_MIN_ON),
-            "min_off": source.get("min_off", DEFAULT_MIN_OFF),
             "feedback_timeout": source.get("feedback_timeout", 300.0),
         },
         "protection": _protection_values(document),
@@ -252,7 +250,6 @@ _SOURCE_FORM_KEYS: Final = (
     "mode",
     "post_run",
     "min_on",
-    "min_off",
     "feedback_timeout",
     "running_sensor",
     "supply",
@@ -274,7 +271,6 @@ def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Docume
         "mode_dwell": document.get("mode_dwell", DEFAULT_MODE_DWELL),
         "post_run": old.get("post_run", DEFAULT_POST_RUN),
         "min_on": old.get("min_on", DEFAULT_MIN_ON),
-        "min_off": old.get("min_off", DEFAULT_MIN_OFF),
         "feedback_timeout": old.get("feedback_timeout", 300.0),
         **(values.get("timing") or {}),
     }
@@ -319,7 +315,6 @@ def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Docume
         source["mode"] = deepcopy(dict(mode))
     source["post_run"] = timing["post_run"]
     source["min_on"] = timing["min_on"]
-    source["min_off"] = timing["min_off"]
     if timing["feedback_timeout"] != 300.0:
         source["feedback_timeout"] = timing["feedback_timeout"]
     _put(source, "running_sensor", values.get("running_sensor", old.get("running_sensor")))

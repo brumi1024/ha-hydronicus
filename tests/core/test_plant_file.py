@@ -67,7 +67,6 @@ source:
   request: switch.boiler_request
   post_run: 60
   min_on: 300
-  min_off: 240.5
 pumps:
   primary:
     name: Primary circulator
@@ -161,7 +160,7 @@ def test_a_plant_file_with_every_key_decodes_every_key() -> None:
     assert plant.source.name is None
     assert plant.source.title == "Heat source"
     assert plant.source.mode is None
-    assert (plant.source.post_run, plant.source.min_on, plant.source.min_off) == (60, 300, 240.5)
+    assert (plant.source.post_run, plant.source.min_on) == (60, 300)
     assert plant.pump("primary") == Pump(
         slug="primary",
         switch=None,
@@ -1852,6 +1851,7 @@ def test_an_inhibit_sensor_must_be_a_binary_sensor_or_input_boolean() -> None:
     ("key", "value"),
     [
         ("max_starts_per_hour", 3),
+        ("min_off", 600),
         (
             "no_load",
             {

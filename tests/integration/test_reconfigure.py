@@ -83,7 +83,7 @@ async def test_reconfigure_the_plant_and_its_source(hass: HomeAssistant) -> None
             "source_name": "Heat pump",
             "request": SOURCE_REQUEST,
             "mode_select": "select.heat_pump_mode",
-            "timing": {"mode_dwell": 1800, "post_run": 240, "min_on": 600, "min_off": 900},
+            "timing": {"mode_dwell": 1800, "post_run": 240, "min_on": 900},
             "protection": {
                 "exercise": False,
                 "exercise_interval": 604800,
@@ -104,7 +104,7 @@ async def test_reconfigure_the_plant_and_its_source(hass: HomeAssistant) -> None
     plant = entry.runtime_data.plant
     assert (plant.name, plant.mode_dwell) == ("House", 1800.0)
     assert plant.source is not None
-    assert (plant.source.post_run, plant.source.min_off) == (240.0, 900.0)
+    assert (plant.source.post_run, plant.source.min_on) == (240.0, 900.0)
     assert (plant.exercise, plant.frost_protection) == (None, 7.5)
     assert plant.zones == read_plant_file(REFERENCE_PLANT).zones
 
@@ -129,7 +129,7 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
     plant_step = {
         "name": "Home",
         "request": SOURCE_REQUEST,
-        "timing": {"mode_dwell": 3600, "post_run": 180, "min_on": 600, "min_off": 600},
+        "timing": {"mode_dwell": 3600, "post_run": 180, "min_on": 600},
     }
 
     result = await async_choose(flow, await async_reconfigure(hass, entry), "plant")

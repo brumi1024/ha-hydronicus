@@ -26,7 +26,7 @@ async def test_pump_starts_before_flow_proof_and_source_waits_for_both_proofs(
 ) -> None:
     text = PLANT.replace(
         "name: Review",
-        "name: Review\nsource: {request: switch.source, min_on: 0, min_off: 0, post_run: 0}",
+        "name: Review\nsource: {request: switch.source, min_on: 0, post_run: 0}",
     ).replace(
         "switch: switch.pump, overrun: 0",
         "switch: switch.pump, overrun: 0, running_sensor: binary_sensor.running, "
@@ -62,7 +62,7 @@ async def test_a_source_health_sensor_releases_the_request_at_once_and_is_logged
 ) -> None:
     text = PLANT.replace(
         "name: Review",
-        "name: Review\nsource: {request: switch.source, min_on: 3600, min_off: 0, post_run: 0, "
+        "name: Review\nsource: {request: switch.source, min_on: 3600, post_run: 0, "
         "health_sensor: binary_sensor.modbus_healthy}",
     )
     hass.states.async_set("binary_sensor.modbus_healthy", "on")
@@ -111,7 +111,7 @@ async def test_a_source_without_a_health_sensor_has_no_fault_sensor(
         hass,
         PLANT.replace(
             "name: Review",
-            "name: Review\nsource: {request: switch.source, min_on: 0, min_off: 0, post_run: 0}",
+            "name: Review\nsource: {request: switch.source, min_on: 0, post_run: 0}",
         ),
     )
     assert hass.states.get("binary_sensor.heat_source_requested") is not None
@@ -131,7 +131,6 @@ source:
   request: switch.source
   running_sensor: binary_sensor.source_running
   min_on: 0
-  min_off: 0
   post_run: 0
 pumps:
   primary:
@@ -168,7 +167,7 @@ async def test_supply_number_is_observed_in_celsius_and_confirmed_before_source_
 ) -> None:
     text = PLANT.replace(
         "name: Review",
-        "name: Review\nsource:\n  request: switch.source\n  min_on: 0\n  min_off: 0\n"
+        "name: Review\nsource:\n  request: switch.source\n  min_on: 0\n"
         "  post_run: 0\n  supply: {entity: number.supply, heat_temperature: 35}",
     )
     native_attributes = {"unit_of_measurement": "°F", "min": 41, "max": 140, "step": 1}
@@ -237,7 +236,7 @@ async def test_unreachable_number_target_raises_output_repair_without_starting_s
 
     text = PLANT.replace("max_age: 30", "max_age: 86400").replace(
         "name: Review",
-        "name: Review\nsource:\n  request: switch.source\n  min_on: 0\n  min_off: 0\n"
+        "name: Review\nsource:\n  request: switch.source\n  min_on: 0\n"
         "  post_run: 0\n  supply: {entity: number.supply, heat_temperature: 35}",
     )
     for entity in ("switch.pump", "switch.valve", "switch.source"):

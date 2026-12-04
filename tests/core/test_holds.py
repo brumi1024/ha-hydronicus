@@ -62,7 +62,7 @@ def test_an_overrun_names_its_end_and_a_closing_valve_its_travel() -> None:
     assert holds(desired, "switch.valve") == {HoldKind.VALVE_CLOSING: NOW + 380}
 
 
-def test_the_source_names_its_minimum_on_and_off_times_and_its_post_run() -> None:
+def test_the_source_names_its_minimum_on_time_and_its_post_run() -> None:
     plant = _plant(RADIATOR)
     cold = {"room": 19.0}
     state, _, _ = run(plant, observe(plant, temperatures=cold, on=["switch.valve", "switch.pump"]))
@@ -78,15 +78,12 @@ def test_the_source_names_its_minimum_on_and_off_times_and_its_post_run() -> Non
     released, _, _ = run(plant, warm, held, NOW + 300)
     stopped = observe(
         plant,
-        temperatures=cold,
+        temperatures={"room": 22.0},
         on=["switch.valve", "switch.pump"],
         since={"switch.boiler": NOW + 300},
     )
     _, desired, _ = run(plant, stopped, released, NOW + 330)
-    assert holds(desired, "source") == {
-        HoldKind.POST_RUN: NOW + 360,
-        HoldKind.MIN_OFF: NOW + 600,
-    }
+    assert holds(desired, "source") == {HoldKind.POST_RUN: NOW + 360}
     assert [hold.until for hold in desired.holds] == sorted(
         hold.until or 0.0 for hold in desired.holds
     ), "ordered by when they end"
@@ -94,7 +91,7 @@ def test_the_source_names_its_minimum_on_and_off_times_and_its_post_run() -> Non
 
 def test_a_source_waiting_for_proof_names_its_feedback_timeout() -> None:
     plant = _plant(
-        RADIATOR.replace("min_off: 300}", "min_off: 300, running_sensor: binary_sensor.burner}")
+        RADIATOR.replace("min_on: 300}", "min_on: 300, running_sensor: binary_sensor.burner}")
     )
     observed = observe(
         plant,

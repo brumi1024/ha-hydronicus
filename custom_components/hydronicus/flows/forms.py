@@ -448,7 +448,6 @@ def plant_schema(
                         _default("mode_dwell", timing, 3600): seconds(),
                         _default("post_run", timing, 180): seconds(),
                         _default("min_on", timing, 600): seconds(),
-                        _default("min_off", timing, 600): seconds(),
                         _default("feedback_timeout", timing, 300): seconds(1),
                     }
                 ),

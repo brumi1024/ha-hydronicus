@@ -38,7 +38,6 @@ source:
   warm_up: {temperature: 38, duration: 3600}
   post_run: 180
   min_on: 600
-  min_off: 600
   running_sensor: binary_sensor.heat_pump_running
   start_threshold: 1
   health_sensor: binary_sensor.heat_pump_healthy

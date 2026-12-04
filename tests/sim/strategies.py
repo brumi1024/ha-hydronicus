@@ -249,7 +249,6 @@ def _sources() -> st.SearchStrategy[Source]:
         ),
         post_run=st.sampled_from([0.0, 60.0, 180.0]),
         min_on=st.sampled_from([0.0, 120.0, 600.0]),
-        min_off=st.sampled_from([0.0, 120.0, 600.0]),
         supply=st.none() | st.just(SupplyControl("number.source_supply")),
         weather_curve=st.none() | st.just(WeatherCurve("switch.source_weather_curve")),
         start_threshold=st.sampled_from([None, 1.0, 2.0]),

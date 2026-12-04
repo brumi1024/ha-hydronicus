@@ -30,6 +30,7 @@ from tests.integration.helpers import (
     set_zone_temperature,
 )
 from tests.integration.test_lifecycle import RUNNING, async_heat_living_area
+from tests.integration.test_removed_outputs import async_remove_zone
 
 
 def issues_of(hass: HomeAssistant, kind: IssueKind) -> list[ir.IssueEntry]:
@@ -109,6 +110,68 @@ async def test_control_off_runs_the_off_sequence_then_only_observes(
     assert actuators.calls == []
     proposed = hass.states.get("sensor.home_status").attributes["proposed"]
     assert proposed["switch.home_basement_ceiling_heating_valve"] is True
+
+
+async def test_control_off_and_straight_on_again_stops_nothing(
+    hass: HomeAssistant, actuators: Actuators, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await async_heat_living_area(hass, freezer)
+    actuators.clear()
+
+    await async_call(hass, "switch", "turn_off", entity_id="switch.home_control_equipment")
+    await async_advance(hass, freezer, 3, step=1)
+    status = hass.states.get("sensor.home_status")
+    assert status.state == "heating"
+    assert status.attributes["reasons"]["control"].startswith("switched off")
+    assert hass.states.get("switch.home_control_equipment").attributes["live"] is True
+    await async_call(hass, "switch", "turn_on", entity_id="switch.home_control_equipment")
+    await async_advance(hass, freezer, 600, step=5)
+
+    assert entry.options["control"] is True
+    assert actuators.calls == [], "the off and on sent nothing"
+    assert all(hass.states.get(entity).state == "on" for entity in RUNNING)
+    assert "control" not in hass.states.get("sensor.home_status").attributes["reasons"]
+
+
+async def test_a_plant_that_is_not_valid_stops_at_once_without_the_grace(
+    hass: HomeAssistant, actuators: Actuators, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await async_heat_living_area(hass, freezer)
+    actuators.clear()
+
+    # The living area holds the only loop that keeps the heat pump's circulator flowing.
+    await async_remove_zone(hass, entry, "living_area")
+    await async_advance(hass, freezer, 5, step=1)
+
+    assert actuators.shorts()[0] == f"{SOURCE_REQUEST}:off"
+
+
+async def test_control_on_takes_over_a_heat_pump_found_heating(
+    hass: HomeAssistant, actuators: Actuators, freezer: FrozenDateTimeFactory
+) -> None:
+    """Its own controller ran the heat pump into the living area's ceiling before going live."""
+    reference_world(hass, on=[SOURCE_REQUEST, LIVING_CEILING])
+    entry = await async_import(hass, REFERENCE_PLANT.replace("mode_dwell: 3600", "mode_dwell: 60"))
+    await async_set_options(hass, entry, armed=REFERENCE_OUTPUTS, control=False)
+    await async_call_for_heat(hass)
+    # The ceilings cool, so the heat pump must have been seen heating for the dwell.
+    await async_advance(hass, freezer, 300, step=5)
+    assert actuators.calls == []
+    # The Dry run's own sequence stopped the heat pump it found, but only as a proposal.
+    assert hass.states.get("sensor.home_status").attributes["proposed"][SOURCE_REQUEST] is False
+
+    await async_call(hass, "switch", "turn_on", entity_id="switch.home_control_equipment")
+    assert hass.states.get("sensor.home_status").state == "heating"
+    await async_advance(hass, freezer, 400, step=5)
+
+    assert actuators.to(SOURCE_REQUEST) == [], "the request is written neither off nor on"
+    assert actuators.to(LIVING_CEILING) == []
+    assert hass.states.get(SOURCE_REQUEST).state == "on"
+    assert hass.states.get("sensor.home_status").state == "heating"
+    assert hass.states.get("switch.home_control_equipment").attributes["live"] is True
+    # What the Dry run had only proposed is now really started.
+    assert {f"{LIVING_FLOOR}:on", f"{FLOOR_PUMP}:on", f"{TOWEL_PUMP}:on"} <= set(actuators.shorts())
+    assert not any(short.endswith(":off") for short in actuators.shorts())
 
 
 async def test_dry_run_records_proposals_and_advances_them_as_if_live(

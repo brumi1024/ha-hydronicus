@@ -31,13 +31,13 @@ it as if nothing happened, and the evaluation is due again when the grace ends.
 A device whose connection drops for a second, as a Shelly's does now and then,
 would otherwise read as a valve that may have closed or a pump that may have
 stopped, so every loop it serves loses its path and the source is released, and
-a heat pump pays for that second with a compressor stop, its minimum off time,
-and a pump restart from standstill. The reconciler sends an unavailable output
-nothing whatever the plan, and the runtime's output memory keeps the ``since``
-of an output that returns showing what it showed before, so a valve that comes
-back open is still ready. Past the grace the output is what it shows,
-unavailable, and every rule that fails closed on it applies; a value it never
-showed, a valve still moving, and a missing entity get no grace.
+a heat pump pays for that second with a compressor stop and a pump restart from
+standstill. The reconciler sends an unavailable output nothing whatever the
+plan, and the runtime's output memory keeps the ``since`` of an output that
+returns showing what it showed before, so a valve that comes back open is still
+ready. Past the grace the output is what it shows, unavailable, and every rule
+that fails closed on it applies; a value it never showed, a valve still moving,
+and a missing entity get no grace.
 
 The grace trusts a pump that really stopped for up to a minute against a source
 that may still run. That is shorter than the default post-run, through which a
@@ -175,7 +175,7 @@ TICK: Final = 0.001
 # reconnect, and short against every timer it could mislead: a valve's opening
 # time and a pump's overrun run for minutes, so a valve that really closed in it
 # leaves its pump against a shut loop no longer than an overrun does, and the
-# source's minimum on and off times run for ten.
+# source's minimum on time runs for ten.
 RIDE_THROUGH: Final = 60.0
 # How far, in steps of the setpoint's resolution, a heating target must move
 # from the last one Hydronicus proposed before the proposal changes.
@@ -196,6 +196,12 @@ ROOM_TRIM_INTERVAL: Final = 600.0
 # pump's run time: the reconciler's ``TRAVEL_GRACE``, which three calls to a valve
 # that does not respond take before its Repair.
 EXERCISE_GRACE: Final = 70.0
+# How long Control equipment switched off keeps a live Plant running before its
+# off sequence starts, in seconds. The Plant goes on as under control but starts
+# no source, so switching it straight on again stops nothing: for a heat pump
+# every stop is a cold restart. Anything else that turns control off, such as an
+# invalid configuration, stops at once.
+CONTROL_GRACE: Final = 60.0
 
 ON: Final = SwitchTarget(True)
 OFF: Final = SwitchTarget(False)
@@ -253,10 +259,14 @@ class Observations:
 
     # The Plant mode the mode select requests.
     mode: Mode
-    # The Control equipment switch.
+    # Control equipment: off while its switch is, and while a Plant being
+    # replaced or an invalid configuration stops the outputs.
     control: bool
     # The output entities the owner has confirmed Hydronicus may command.
     armed: frozenset[str]
+    # Control equipment is off by its switch alone, so a live Plant's off
+    # sequence waits ``CONTROL_GRACE``.
+    switched_off: bool = False
     # Every output of ``Plant.outputs()``; a missing entity counts as unavailable.
     outputs: Mapping[str, OutputState] = field(default_factory=dict)
     # Real outputs retained when the reconciler overlays simulated Dry run states.
@@ -432,6 +442,10 @@ class State:
     # Outputs are commanded: Control equipment is on, or it was turned off and
     # the off-mode sequence has not finished. False is Dry run.
     live: bool = False
+    # When the off sequence of a live Plant whose Control equipment is off
+    # starts: ``CONTROL_GRACE`` after its switch turned off, at once for anything
+    # else. None while Control equipment is on and in Dry run.
+    off_sequence_at: float | None = None
     # Sequence history produced by a Dry run cannot authorize physical actuation.
     dry_run: bool = False
     # Handover stops actual flow and waits a whole dwell, even if Mode changes to off.
@@ -515,6 +529,7 @@ class State:
         """Return JSON-friendly data that ``from_dict`` reads back."""
         return {
             "live": self.live,
+            "off_sequence_at": self.off_sequence_at,
             "dry_run": self.dry_run,
             "commissioning": self.commissioning,
             "physical_flow_seen": self.physical_flow_seen,
@@ -587,6 +602,7 @@ class State:
         """Read persisted data; a missing key takes its initial value."""
         return cls(
             live=bool(data.get("live", False)),
+            off_sequence_at=_optional_float(data.get("off_sequence_at")),
             dry_run=bool(data.get("dry_run", False)),
             commissioning=bool(data.get("commissioning", False)),
             physical_flow_seen=bool(data.get("physical_flow_seen", False)),
@@ -712,6 +728,80 @@ def _physical_flow_possible(plant: Plant, obs: Observations) -> bool:
     )
 
 
+def _found_heating(plant: Plant, obs: Observations, now: float) -> bool:
+    """Whether the outputs show the source heating as Hydronicus itself would run it.
+
+    Going live from Dry run then takes it over instead of starting from rest.
+    Only what the outputs show now counts, and since when: the request on with
+    no call on its way, the mode select and every switch that follows the mode
+    in heating, and a heating loop that is ready with its pump seen running.
+    Where a loop cools, the source also needs a mode select to show its mode,
+    and must have heated for the mode dwell, so that no cooling flow can have
+    ended within it. Cooling is never taken over.
+    """
+    source = plant.source
+    if source is None or obs.mode is not Mode.HEAT or obs.sent:
+        return False
+    shows: list[tuple[str, OutputTarget]] = [(source.request, ON)]
+    if source.mode is not None:
+        shows.append((source.mode.entity, OptionTarget(source.mode.heat)))
+    shows.extend(
+        (switch.entity, SwitchTarget(Mode.HEAT in switch.modes)) for switch in source.mode_switches
+    )
+    if not all(satisfies(obs.outputs.get(entity), target) for entity, target in shows):
+        return False
+    if any(loop.cools for loop in plant.all_loops):
+        if source.mode is None:
+            return False
+        heating_since = max(
+            obs.outputs[entity].since for entity in (source.request, source.mode.entity)
+        )
+        if now < heating_since + plant.mode_dwell:
+            return False
+    return any(_carries_heat(plant, loop, obs, now) for loop in plant.all_loops)
+
+
+def _carries_heat(plant: Plant, loop: Loop, obs: Observations, now: float) -> bool:
+    """A heating loop found ready, with its pump seen running and confirmed by its feedback.
+
+    Its valves have been open for their opening time or their readiness sensors
+    confirm them, as ``_Evaluation.valve_ready`` asks of a State that knows nothing.
+    """
+    if Mode.HEAT not in loop.modes:
+        return False
+    for valve in loop.valves:
+        observed = obs.outputs.get(valve.entity)
+        if observed is None or not satisfies(observed, ON):
+            return False
+        confirmed = valve.readiness is not None and (
+            (readiness := obs.readiness.get(valve.readiness)) is not None and readiness.on is True
+        )
+        if not confirmed and now < observed.since + valve.opening_time:
+            return False
+    pump = plant.pump(loop.pump)
+    if pump.switch is not None and not satisfies(obs.outputs.get(pump.switch), ON):
+        return False
+    return all(
+        (seen := obs.readiness.get(entity)) is not None and seen.on is True
+        for entity in (pump.running_sensor, pump.flow_sensor)
+        if entity is not None
+    )
+
+
+def _off_sequence_at(obs: Observations, state: State, now: float) -> float | None:
+    """When the off sequence starts, while a live Plant's Control equipment is off.
+
+    The switch alone waits ``CONTROL_GRACE`` from when it was first seen off.
+    Anything else starts the sequence at once, and a sequence that has started
+    never waits again, even once the switch is the only thing left keeping it off.
+    """
+    if obs.control or not state.live:
+        return None
+    if state.off_sequence_at is None:
+        return now + CONTROL_GRACE if obs.switched_off else now
+    return state.off_sequence_at if obs.switched_off else min(state.off_sequence_at, now)
+
+
 def step(
     plant: Plant, observations: Observations, state: State, now: float
 ) -> tuple[State, Desired, float | None]:
@@ -758,20 +848,37 @@ class _Evaluation:
     """The stages of one ``step()``, with the caches and deadlines they share."""
 
     def __init__(self, plant: Plant, obs: Observations, state: State, now: float) -> None:
+        # Control equipment switched off keeps a live Plant under control until
+        # its off sequence starts, except that nothing starts the source.
+        self.off_sequence_at = _off_sequence_at(obs, state, now)
+        self.grace = self.off_sequence_at is not None and now < self.off_sequence_at
+        if self.grace:
+            obs = replace(obs, control=True)
         kept = {valve.entity for loop in plant.all_loops for valve in loop.valves}
         kept.update(pump.switch for pump in plant.pumps if pump.switch is not None)
         if plant.source is not None:
             kept.add(plant.source.request)
+        going_live = obs.control and state.dry_run
+        # What a Dry run knows of an output may be its own proposal, so none of
+        # it rides through going live.
         outputs, self.known_outputs, riding = _ride_through(
-            obs.outputs, state.known_outputs, now, frozenset(kept)
+            obs.outputs, {} if going_live else state.known_outputs, now, frozenset(kept)
         )
         obs = replace(obs, outputs=outputs)
         physical_flow_seen = state.physical_flow_seen or _physical_flow_possible(plant, obs)
         # A State that has never observed the source, such as one that a lost
         # store replaced, finds a running source as it is: its minimum on time
-        # counts from the observed start. Going live from Dry run starts from rest.
-        self.source_unknown = state.source_observed is None and not (obs.control and state.dry_run)
-        if obs.control and state.dry_run:
+        # counts from the observed start. Going live from Dry run decides below.
+        self.source_unknown = state.source_observed is None and not going_live
+        if going_live:
+            # Nothing a Dry run recorded can authorize actuation, and what flows
+            # has a history it does not know, so going live starts from rest:
+            # real flow stops, and the mode starts a whole dwell after it. One
+            # case is certain from the outputs alone and is taken over instead,
+            # since a stop is a cold restart for a heat pump: a source found
+            # heating. Its mode, its request, and its minimum on time are then
+            # what the outputs show, and every later decision is the usual one.
+            heating = _found_heating(plant, obs, now)
             # An output observed off since before the dwell is already safe.
             # Otherwise its real flow must stop before a new dwell can begin.
             ends: list[float] = []
@@ -805,11 +912,11 @@ class _Evaluation:
             settled = len(ends) == len(physical) + len(feedback)
             state = replace(
                 state,
-                mode=Mode.OFF,
-                last_mode=Mode.OFF,
+                mode=Mode.HEAT if heating else Mode.OFF,
+                last_mode=Mode.HEAT if heating else Mode.OFF,
                 flowing=not settled,
                 flow_ended=max(ends, default=now) if settled and physical_flow_seen else None,
-                source_request=False,
+                source_request=heating,
                 source_changed=None,
                 source_observed=None,
                 source_observed_changed=None,
@@ -818,7 +925,7 @@ class _Evaluation:
                 exercise=None,
                 overruns={},
                 ready={},
-                commissioning=physical_flow_seen,
+                commissioning=physical_flow_seen and not heating,
                 winding=(
                     frozenset((plant.source.request,))
                     if plant.source is not None and physical_flow_seen
@@ -873,6 +980,13 @@ class _Evaluation:
             self.source_observed_changed = self.since(plant.source.request)
         self.deadlines: list[float] = sorted(riding.values())
         self.reasons: dict[str, str] = {}
+        if self.grace:
+            assert self.off_sequence_at is not None
+            self.deadlines.append(self.off_sequence_at)
+            self.reasons["control"] = (
+                f"switched off: running on for {CONTROL_GRACE:g} s, "
+                "then the off sequence; nothing starts the source"
+            )
         if riding:
             self.reasons["ride_through"] = (
                 f"{', '.join(sorted(riding))} unavailable, kept as last seen "
@@ -1197,6 +1311,7 @@ class _Evaluation:
         )
         next_state = State(
             live=live,
+            off_sequence_at=self.off_sequence_at if live else None,
             dry_run=self.proposing,
             commissioning=self.commissioning,
             physical_flow_seen=self.physical_flow_seen,
@@ -2931,10 +3046,13 @@ class _Plan:
             return False
         if state.source_release_pending and ev.surely_on(source.request):
             # The release was never carried out and its cause has cleared: the
-            # source runs on, a continuation rather than a start, so neither the
-            # start threshold nor the minimum off time applies.
+            # source runs on, a continuation rather than a start, so the start
+            # threshold does not apply.
             reasons["source"] = "requested"
             return True
+        if ev.grace:
+            reasons["source"] = "not started while Control equipment is off"
+            return False
         if source.start_threshold is not None:
             weight = sum(loop.weight for loop in self.wanted if self.calls_source(loop))
             if weight < source.start_threshold:
@@ -2944,13 +3062,6 @@ class _Plan:
                 return False
         if ev.source_observed is not False and state.source_observed is not None:
             reasons["source"] = "waiting for the source request to stop"
-            return False
-        if (
-            ev.source_observed is False
-            and ev.source_observed_changed is not None
-            and ev.held("source", HoldKind.MIN_OFF, ev.source_observed_changed + source.min_off)
-        ):
-            reasons["source"] = "held off for its minimum off time"
             return False
         reasons["source"] = "requested"
         return True

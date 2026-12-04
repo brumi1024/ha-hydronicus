@@ -372,7 +372,7 @@ async def test_disarm_is_checked_before_send_even_before_the_next_evaluation(
     assert "valve.study:on" not in actuators.shorts()
 
 
-async def test_control_off_drops_an_obsolete_queued_start(
+async def test_an_orderly_stop_drops_an_obsolete_queued_start(
     hass: HomeAssistant, actuators: Actuators, valves: ValveServices
 ) -> None:
     """Orderly shutdown must not send a queued start that the new safe plan no longer wants."""
@@ -382,7 +382,10 @@ async def test_control_off_drops_an_obsolete_queued_start(
     valves.hold("valve.den")
     control_on(hass, entry)
     await async_until(lambda: valves.waiting)
-    hass.config_entries.async_update_entry(entry, options={**entry.options, OPTION_CONTROL: False})
+    # The Mode select off stops at once; Control equipment off would wait its grace.
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": "select.flat_mode", "option": "off"}
+    )
     await async_until(
         lambda: entry.runtime_data.view.desired.outputs["valve.study"] == SwitchTarget(False)
     )

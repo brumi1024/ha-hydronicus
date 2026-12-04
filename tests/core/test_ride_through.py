@@ -22,12 +22,11 @@ from custom_components.hydronicus.core.step import (
 from .test_step import NOW, OFF, ON, _plant, observe, targets
 
 # A heat pump, a circulation pump serving four ceiling loops, each behind one
-# valve, and a towel dryer pump that runs with the source, kept off for twelve
-# minutes once released, as on home.
+# valve, and a towel dryer pump that runs with the source, as on home.
 HOUSE = """
 hydronicus: 2
 name: House
-source: {request: switch.hp, post_run: 120, min_on: 600, min_off: 720}
+source: {request: switch.hp, post_run: 120, min_on: 600}
 pumps:
   circulation: {switch: switch.circulation_pump, overrun: 180}
   towel: {switch: switch.towel_pump, overrun: 0}
@@ -135,16 +134,21 @@ def test_an_outage_past_the_grace_releases_the_heat_pump() -> None:
     assert desired.outputs["switch.hp"] == OFF
     assert set(state.known_outputs) == set(OUTPUTS) - set(PRO_4PM)
     # The release is carried out, so the 4PM's return 90 s on is a return from a
-    # real outage, not part of a blip: the heat pump rests its minimum off time.
+    # real outage, not part of a blip: the heat pump starts anew, and its minimum
+    # on time counts from this start.
     stopped = LOST + due + 1.0
-    observations = heating()
-    observations = replace(
-        observations, outputs={**observations.outputs, "switch.hp": SwitchState(False, stopped)}
+    still_gone = heating(unavailable=PRO_4PM)
+    still_gone = replace(
+        still_gone, outputs={**still_gone.outputs, "switch.hp": SwitchState(False, stopped)}
     )
-    state, _, _ = step(PLANT, observations, state, stopped)
-    _, desired, _ = step(PLANT, observations, state, LOST + 90.0)
+    state, desired, _ = step(PLANT, still_gone, state, stopped)
     assert desired.source_request is False
-    assert desired.reasons["source"] == "held off for its minimum off time"
+    back = heating()
+    back = replace(back, outputs={**back.outputs, "switch.hp": SwitchState(False, stopped)})
+    state, desired, _ = step(PLANT, back, state, LOST + 90.0)
+    assert desired.source_request is True
+    assert desired.reasons["source"] == "requested"
+    assert state.source_changed == LOST + 90.0
 
 
 def test_a_pump_lost_past_the_grace_releases_the_heat_pump() -> None:

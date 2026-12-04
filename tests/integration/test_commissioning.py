@@ -249,7 +249,6 @@ async def test_source_supply_failure_explains_why_demand_cannot_start_the_source
 source:
   request: switch.source
   min_on: 0
-  min_off: 0
   post_run: 0
   supply: {entity: number.supply, outdoor_sensor: sensor.outdoor, max_age: 30}
 """,
@@ -285,7 +284,7 @@ async def test_source_postrun_counts_only_after_the_source_was_observed_running(
         """
 hydronicus: 2
 name: Flat
-source: {request: switch.source, post_run: 120, min_on: 0, min_off: 0}
+source: {request: switch.source, post_run: 120, min_on: 0}
 pumps:
   pump: {driven_by: source, min_flow: guaranteed}
 zones:

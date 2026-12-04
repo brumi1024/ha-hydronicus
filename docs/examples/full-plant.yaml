@@ -43,7 +43,6 @@ source:
   warm_up: {temperature: 40, duration: 7200}   # the Warm-up switch or action holds the heating supply at least at temperature °C (starts the Warm-up temperature entity; within the supply's heating minimum and maximum, needs supply; default 40) for duration s (up to 43200, default 7200); on the source's curve, the curve is off meanwhile
   post_run: 180                              # source keeps its pumps running this long after the request (default 180)
   min_on: 600                                # shortest request on time (default 600)
-  min_off: 600                               # shortest request off time, keep above write_interval (default 600)
   running_sensor: binary_sensor.heat_pump_running   # reports whether the source actually runs
   feedback_timeout: 300                      # time for running/flow feedback to confirm a start (default 300)
   start_threshold: 1                         # total loop weight needed before the request starts (default none)

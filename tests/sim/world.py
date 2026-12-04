@@ -719,6 +719,7 @@ class World:
         return Observations(
             mode=self.mode,
             control=self.control,
+            switched_off=not self.control,
             armed=self.armed,
             outputs=outputs,
             readiness={

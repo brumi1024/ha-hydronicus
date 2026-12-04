@@ -184,8 +184,8 @@ SHARED = (
         "min_flow_loops: [basement.ceiling, living_area.ceiling]",
     )
     .replace(
-        "  min_off: 600\n",
-        "  min_off: 600\n  heat_sink_loops: [basement.ceiling, living_area.floor]\n",
+        "  min_on: 600\n",
+        "  min_on: 600\n  heat_sink_loops: [basement.ceiling, living_area.floor]\n",
         1,
     )
     .replace(

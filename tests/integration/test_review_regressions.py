@@ -83,34 +83,24 @@ async def test_ha_stop_drops_queued_commands(hass: HomeAssistant, actuators: Act
     assert actuators.shorts() == ["valve.den:on"], "No queued command may start after HA stop"
 
 
-async def test_source_min_off_starts_from_observed_stop(
+async def test_a_stopped_source_starts_again_as_soon_as_its_zone_calls(
     hass: HomeAssistant, actuators: Actuators, freezer: FrozenDateTimeFactory
 ) -> None:
     text = PLANT.replace(
         "name: Review",
-        "name: Review\nsource: {request: switch.source, min_on: 0, min_off: 600, post_run: 0}",
+        "name: Review\nsource: {request: switch.source, min_on: 0, post_run: 0}",
     ).replace("max_age: 30", "max_age: 86400")
     entry = await start(hass, text)
     assert hass.states.get("switch.source").state == "on"
-    actuators.ignoring.add("switch.source")
     set_temperature(hass, "sensor.room", 22.0)
     await hass.async_block_till_done()
     assert entry.runtime_data.view.desired.source_request is False
-    await async_advance(hass, freezer, 610, step=10)
-    assert hass.states.get("switch.source").state == "on"
-    actuators.ignoring.remove("switch.source")
-    hass.states.async_set("switch.source", "off")
-    await hass.async_block_till_done()
+    assert hass.states.get("switch.source").state == "off"
     actuators.clear()
     set_temperature(hass, "sensor.room", 18.0)
-    await hass.async_block_till_done()
-    assert hass.states.get("switch.source").state == "off", (
-        "Source just stopped and owes 600 seconds off"
-    )
-    await async_advance(hass, freezer, 599, step=10)
-    assert hass.states.get("switch.source").state == "off"
     await async_advance(hass, freezer, 2)
-    assert hass.states.get("switch.source").state == "on"
+    assert entry.runtime_data.view.desired.reasons["source"] == "requested"
+    assert hass.states.get("switch.source").state == "on", "no rest is added to a stop"
 
 
 SHARED = """
@@ -206,7 +196,7 @@ async def test_source_min_on_starts_from_observed_start(
 ) -> None:
     text = PLANT.replace("max_age: 30", "max_age: 86400").replace(
         "name: Review",
-        "name: Review\nsource: {request: switch.source, min_on: 600, min_off: 0, post_run: 0}",
+        "name: Review\nsource: {request: switch.source, min_on: 600, post_run: 0}",
     )
     actuators.ignoring.add("switch.source")
     entry = await start(hass, text)

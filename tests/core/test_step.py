@@ -56,7 +56,7 @@ OFF = SwitchTarget(False)
 RADIATOR = """
 hydronicus: 2
 name: Flat
-source: {request: switch.boiler, post_run: 60, min_on: 300, min_off: 300}
+source: {request: switch.boiler, post_run: 60, min_on: 300}
 pumps:
   pump: {switch: switch.pump, overrun: 120}
 zones:
@@ -78,7 +78,6 @@ source:
   mode: {entity: select.hp, heat: Heat, cool: Cool}
   post_run: 120
   min_on: 0
-  min_off: 0
 pumps:
   hp: {driven_by: source, min_flow_loops: [a.ceiling], supply_temperature: sensor.supply}
   floor: {switch: switch.floor_pump, overrun: 60}
@@ -466,7 +465,7 @@ def test_a_plant_loop_with_the_source_follows_the_observed_request() -> None:
 # Stage 9: the source
 
 
-def test_the_source_waits_for_its_mode_select_and_keeps_min_on_and_min_off() -> None:
+def test_the_source_waits_for_its_mode_select_and_keeps_min_on() -> None:
     plant = _plant(RADIATOR)
     cold = {"room": 19.0}
     running = observe(plant, temperatures=cold, on=["switch.valve", "switch.pump"])
@@ -486,12 +485,9 @@ def test_the_source_waits_for_its_mode_select_and_keeps_min_on_and_min_off() -> 
     stopped = replace(
         running, outputs={**running.outputs, "switch.boiler": SwitchState(False, NOW + 300)}
     )
-    _, desired, _ = run(plant, stopped, released, NOW + 400)
-    assert (
-        not desired.source_request
-        and desired.reasons["source"] == "held off for its minimum off time"
-    )
-    assert run(plant, stopped, released, NOW + 600)[1].source_request
+    restarted, desired, _ = run(plant, stopped, released, NOW + 301)
+    assert desired.source_request and desired.reasons["source"] == "requested"
+    assert restarted.source_changed == NOW + 301, "no rest is added to the stop"
 
     heat_pump = _plant(HEAT_PUMP)
     ready = observe(heat_pump, temperatures={"a": 19.0}, on=["switch.a_ceiling"], option="Cool")
@@ -597,7 +593,7 @@ def test_the_condensation_guard_blocks_a_cooling_loop_and_releases_with_hysteres
 HALL = """
 hydronicus: 2
 name: Hall
-source: {request: switch.hp, min_on: 0, min_off: 0}
+source: {request: switch.hp, min_on: 0}
 pumps:
   hp: {driven_by: source, min_flow: guaranteed, supply_temperature: sensor.supply}
 loops:
@@ -1591,23 +1587,6 @@ def test_frost_protection_heats_only_a_zone_that_a_loop_heats() -> None:
     assert desired.outputs["switch.floor"] == ON
 
 
-def test_source_minimum_off_time_begins_when_the_request_really_stops() -> None:
-    plant = _plant(RADIATOR)
-    on = observe(plant, temperatures={"room": 19.0}, on=plant.outputs())
-    running, _, _ = run(plant, on, now=NOW)
-    warm = replace(on, thermostats={"room": DigitalThermostatState(Mode.OFF, 21.0)})
-    released, desired, _ = run(plant, warm, running, NOW + 610)
-    assert not desired.source_request
-    # A stop ignored for longer than min_off must not use up the actual off time.
-    ignored, _, _ = run(plant, warm, released, NOW + 1220)
-    stopped = replace(on, outputs={**on.outputs, "switch.boiler": SwitchState(False, NOW + 1220)})
-    off, desired, _ = run(plant, stopped, ignored, NOW + 1220)
-    assert not desired.source_request
-    assert "minimum off time" in desired.reasons["source"]
-    assert run(plant, stopped, off, NOW + 1519)[1].source_request is False
-    assert run(plant, stopped, off, NOW + 1520)[1].source_request is True
-
-
 def test_dry_run_handover_waits_for_real_flow_to_stop_and_full_dwell() -> None:
     plant = _plant(HEAT_PUMP)
     simulated = State(live=False, mode=Mode.COOL, last_mode=Mode.COOL, dry_run=True)
@@ -1919,7 +1898,6 @@ name: Exposed cooling
 source:
   request: switch.source
   min_on: 0
-  min_off: 0
   supply: {entity: number.supply, cool_temperature: 10}
 pumps:
   pump: {switch: switch.pump, supply_temperature: sensor.supply, overrun: 0}
