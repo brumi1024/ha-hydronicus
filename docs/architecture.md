@@ -171,6 +171,7 @@ Cooling is never taken over.
 Turning **Control equipment** off keeps a live Plant running for a 60-second grace before its off sequence starts.
 In the grace the Plant goes on as under control, every guard included, but nothing starts the source, so switching it straight on again stops nothing.
 The off sequence then stops the equipment in order, without waiting for the source's minimum on time.
+A source handed over to its own controller cannot be stopped, so while it runs the off sequence keeps its heat sink loops open, and it ends once the source is seen off.
 Only the switch gets the grace: a configuration that is not valid, or a previous Plant that must stop, starts the off sequence at once, and an off sequence that has started never waits again.
 
 ## Lifecycle

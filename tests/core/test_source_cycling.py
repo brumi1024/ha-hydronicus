@@ -147,6 +147,33 @@ def test_a_handover_sends_the_source_nothing_and_opens_its_heat_sink() -> None:
     assert desired.outputs["switch.boiler"] == OFF, "no zone needs the source it took back"
 
 
+def test_control_equipment_off_keeps_the_heat_sink_while_a_handed_over_source_runs() -> None:
+    """Hydronicus cannot stop a source it handed over, so the off sequence waits for it."""
+    radiator = _plant(RADIATOR).all_loops[0]
+    plant = _with(handover_sensor="binary_sensor.handover", heat_sink_loops=(radiator.ref,))
+    handed = observe(
+        plant,
+        on=[*RUNNING, "switch.boiler"],
+        since={"switch.boiler": NOW - 600},
+        readiness={"binary_sensor.handover": True},
+    )
+    state, _, _ = run(plant, handed)
+    off = replace(handed, control=False)
+
+    state, desired, _ = run(plant, off, state, NOW + 10)
+    assert "switch.boiler" not in desired.outputs
+    assert targets(desired, *RUNNING) == [ON, ON]
+    assert desired.reasons["room.radiator"] == "heat sink while the source runs by itself"
+    assert state.live, "the off sequence is not over while the source runs"
+
+    stopped = replace(
+        observe(plant, on=RUNNING, readiness={"binary_sensor.handover": True}), control=False
+    )
+    _, desired, _ = run(plant, stopped, state, NOW + 20)
+    assert desired.reasons["switch.pump"] == "overrun", "the source seen off ends the sequence"
+    assert desired.reasons["room.radiator"] == "held open as a path"
+
+
 def test_arming_a_request_found_running_takes_it_over_without_a_stop() -> None:
     plant = _plant(RADIATOR)
     unarmed = set(plant.outputs()) - {"switch.boiler"}
