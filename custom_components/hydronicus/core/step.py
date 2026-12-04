@@ -2504,10 +2504,15 @@ class _Plan:
 
         Hydronicus can then neither stop the source nor wait for it, so every
         heat sink loop it may open takes the heat, however warm its zone, until
-        a calling loop does or the source is seen off.
+        a calling loop does or the source is seen off. Control equipment off
+        keeps them too, as a post-run, so its off sequence ends once the
+        source is seen off.
         """
         ev = self.ev
-        if not self.active or self.mode is not Mode.HEAT or not ev.source_may_run() or self.calling:
+        heating = (
+            self.mode is Mode.HEAT and self.active if not ev.forced_off else self.label is Mode.HEAT
+        )
+        if not heating or not ev.source_may_run() or self.calling:
             return set()
         sink: set[Loop] = set()
         for ref in source.heat_sink_loops:
