@@ -45,7 +45,7 @@
 // poll that need not be, and JSON is built only when it is published.
 
 // Equals the Hydronicus release this script ships with; sent as sw_version.
-var VERSION = '3.0.0';
+var VERSION = '4.0.0';
 
 var CONFIG = {
   serialId: 100,
