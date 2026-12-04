@@ -118,6 +118,12 @@ It has no minimum off time: once its request is seen off, it is requested again 
 A source with a controller of its own spaces its compressor starts itself, and a request held off on top of that only adds a cold restart.
 What still spaces two runs is the minimum on time, each digital thermostat's own minimum on and off times, and a `write_interval` where a bridge needs one.
 
+While the handover sensor reads on, the source runs on its own controller, and Hydronicus sends it nothing: no request, mode, setpoint, or curve.
+It can then neither stop the source nor wait for it, so while the source is seen requested or running and no loop calls, every heat sink loop it may open takes the heat, however warm its zone.
+That holds whatever Hydronicus is told: the Mode select off and **Control equipment** off leave the heat sink and its pump open, and the off sequence waits until the source is seen off.
+The heat sink opens only while heating was the last mode that ran; after cooling it opens nothing, since the source may still be cooling.
+The heat sink never starts the source, and a handover changes neither cooling nor the condensation guards.
+
 A source that Hydronicus requests is released only on positive evidence, never for missing information.
 A health sensor that reports a fault, a mode select that shows another option, a mode switch in the wrong state, and a write still on its way release it at once.
 A health sensor, a mode select, a mode switch, or a heating supply number that is unavailable or unknown only keeps a source at rest from starting; one that runs goes on, and the status names the missing input until it reports.
@@ -230,6 +236,7 @@ The simulator owns physical state, drives `step()` and `reconcile()` as the runt
 1. Dry run and an unarmed output receive zero service calls.
 2. A pump with `min_flow: path` never runs without an open path.
 3. The source is requested only while a loop of the current mode is ready and, when its pump is switched, that pump is observed running.
+   During a handover this holds after heating once a heat sink loop has had its opening time, whatever the Mode select and **Control equipment** say.
 4. A source-driven pump with `min_flow: path` has an open path while the source is requested, during its post-run, and while it is observed running.
 5. Heating and cooling loops never flow at the same time, and a mode change waits for the old mode to stop and for the dwell.
 6. A cooling loop flows only while its condensation guard permits.

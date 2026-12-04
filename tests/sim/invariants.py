@@ -31,10 +31,13 @@ Exemptions and bounds, all in physical seconds:
   been unavailable for no longer than ``RIDE_THROUGH`` and one reaction,
   ``SPONTANEOUS_GRACE``, after that, because ``step()`` keeps such an output's
   last known state for ``RIDE_THROUGH`` and only then sees it as lost.
-- Invariant 3 is exempt while the source's handover sensor reads on and the
-  source's own controller switched the request on, for one reaction and the
-  longest opening time of a heat sink loop's valves after that began, since
-  Hydronicus can then only open a heat sink, not stop the source.
+- While the source's handover sensor reads on, Hydronicus sends the source
+  nothing and can only open a heat sink, so invariant 3 is exempt for one
+  reaction and the longest opening time of a heat sink loop's valves after
+  the source is first seen requested, and while the last mode that ran was not
+  heat, since a heat sink opens only after heating. Nothing else about the
+  request exempts it then: neither the Mode select off, nor Control equipment
+  off, nor a request whose calls are rejected, as a bridge's are.
 - Invariant 6 allows a cooling loop to flow on while its guard blocks for one
   call, a valve's travel, and a second of slack, and not at all otherwise,
   except a loop of a source-driven pump during the source's post-run, and
@@ -463,12 +466,12 @@ class Checker:
         if self._handed_over():
             if self.handover_since is None:
                 self.handover_since = t
-            if t - self.handover_since <= self._handover_grace():
+            if t - self.handover_since <= self._handover_grace() or self.label is not Mode.HEAT:
                 return
         else:
             self.handover_since = None
-        if self._release_impossible(t):
-            return
+            if self._release_impossible(t):
+                return
         if any(t - when <= RIDE_THROUGH + SPONTANEOUS_GRACE for when in self.lost_at.values()):
             return
         label = self.label
