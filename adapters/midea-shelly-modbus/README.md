@@ -85,6 +85,51 @@ The bridge publishes the health on every change and again every minute while it 
 - When Home Assistant restarts while the bridge is gone, the broker delivers the retained health and state once more, which starts the three minutes again; after that they turn unavailable.
 - The fresh readings with `force_update` behave the same: every publish restarts their expiry, whether or not the value changed.
 
+### Diagnostics
+
+The bridge presents more than Hydronicus binds, so that a stop or a restart of the heat pump can be explained afterwards.
+None of these entities is meant for a Plant; they are diagnostic entities on the **Midea heat pump** device, and all but the last change expire like the readings.
+
+| Entity | Source | Notes |
+| --- | --- | --- |
+| Bridge started | the Shelly's clock | When the script started; unknown until the Shelly knows the time. |
+| Modbus errors | the bridge | Failed Modbus calls since the script started. |
+| MQTT connects | the bridge | MQTT connects since the script started; each reconnect raises it, a connection that was already up at the start does not count. |
+| Running | H:129 bit 13 | Seen on while the compressor runs; not known what it reads while the compressor rests, so do not bind it as a Plant's `running_sensor`. |
+| Backup heater | H:129 bit 0 or 1 | IBH1 or IBH2. Unconfirmed on older controllers. |
+| Tank heater | H:129 bit 2 | TBH. Unconfirmed on older controllers. |
+| Fan speed | H:102 | r/min. |
+| Expansion valve | H:103 | Steps, no unit. |
+| Coil T3 | H:106 | °C. |
+| Discharge Tp | H:108 | °C. |
+| Suction Th | H:109 | °C. |
+| Refrigerant liquid T2 | H:112 | °C. |
+| Refrigerant gas T2B | H:113 | °C. |
+| High pressure | H:116 | kPa. |
+| Outdoor unit current | H:118 | A. |
+| Compressor run time | H:122 | Hours, counting up. |
+| Last change at the controller | the bridge | A setting that changed without a write of the bridge's. |
+
+The labels come from the community register list for R32 controllers, which is wrong in places for older units.
+On a 2018 controller the registers H:102 to H:122 in the table hold plausible live values, and bit 13 of H:129 follows the compressor, but the heater bits have not yet been seen on, so the backup heater and the tank heater are unconfirmed there.
+
+The bridge's own entities, `started`, `modbus_errors` and `mqtt_connects`, are published to `<base>/bridge` at least once a minute, whether or not Modbus answers, so they stay available while the heat pump does not.
+The heat pump's slow readings are published to `<base>/diag` from a good poll and at most once a minute, even though they move every poll.
+They stay out of `<base>/state`, since every change of the state publishes it and records a row for each of the four fresh readings.
+The **Device info** of the **Midea heat pump** device shows the script's version, which equals the Hydronicus release it ships with.
+
+#### Last change at the controller
+
+When a writable setting reads differently from what the bridge saw last, and the bridge did not write it, the bridge publishes `{"name": ..., "from": ..., "to": ...}` to `<base>/changed`, not retained, and the **Last change at the controller** sensor shows the setting's name with the change as attributes.
+It does not expire, since it is an event, not a reading.
+
+- The first read after the script starts only learns each setting, so a change made while the bridge was stopped is not reported.
+- A write of the bridge's, the handover's included, is never reported, nor what its read-back shows for that setting.
+- A change the bridge first learns of in the fresh read before one of its own writes is reported, even when the request then ends as unchanged.
+- After a write whose result is unknown, because the write or its read-back failed, the next read learns that setting again without a report.
+- The bridge reads the settings every 10 seconds, so a change and its reversal between two polls are not seen at all.
+- A change of another setting that the heat pump makes by itself, for example in response to a write of the bridge's, is reported as a change at the controller.
+
 ### What it writes
 
 Only these settings, each changing only its own bits:
@@ -152,6 +197,7 @@ The bridge announces every entity again whenever it connects to MQTT and wheneve
 So restarting the script is the whole upgrade; to announce again without a restart, restart Home Assistant or publish `online` to `homeassistant/status`.
 After the update that added the outdoor temperature to the fresh readings, that sensor's `last_reported`, as a template such as `{{ states.sensor.<outdoor sensor>.last_reported }}` shows it, moves at least every minute.
 The update that replaced the MQTT availability with expiry keeps every unique ID and topic, so the entities and their history stay; right after it, the health and the readings may show unavailable until the bridge publishes them again, within a minute.
+New entities, such as the diagnostics, appear once the restarted script announces them; existing entities keep their unique IDs and topics.
 
 To load a new version through the Shelly's RPC instead of pasting it, stop the script, send the code with `Script.PutCode` in chunks of raw UTF-8, read it back with `Script.GetCode`, and only then start it.
 The firmware does not decode `\u` escapes, so a JSON encoder that escapes non-ASCII text turns the `°C` units into garbage.
