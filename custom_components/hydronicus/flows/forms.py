@@ -80,6 +80,7 @@ PLANT_FIELDS: Final = {
     "source.heat_sink_overshoot": "cycling",
     "source.health_sensor": "cycling",
     "source.handover_sensor": "cycling",
+    "source.defrost_sensor": "cycling",
     "weather": "weather",
 }
 MODE_FIELDS: Final = {"source.mode.heat": "heat", "source.mode.cool": "cool", "source.mode": "heat"}
@@ -403,6 +404,9 @@ def cycling_schema(
         ),
         optional("handover_sensor", values): entity(
             hass, "binary_sensor", shown=_list([values.get("handover_sensor")])
+        ),
+        optional("defrost_sensor", values): entity(
+            hass, "binary_sensor", shown=_list([values.get("defrost_sensor")])
         ),
         optional("start_threshold", values): number(low=0.1),
     }

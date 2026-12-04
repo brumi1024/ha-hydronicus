@@ -78,6 +78,8 @@ The bridge publishes the health on every change and again every minute while it 
 - When only Modbus fails, the health turns off after three failed polls and keeps being published, and the readings, which are published only from a good poll, turn unavailable three minutes after the last one.
 - The switches, the mode, and the numbers cannot expire, since Home Assistant accepts `expire_after` only on sensors and binary sensors; they keep their last state while the bridge is gone.
   The health sensor is the liveness signal: bind it as the Plant's `health_sensor`, and Hydronicus starts the heat pump only while it is on.
+- The **Defrost** sensor expires like the readings, and Hydronicus reads it unavailable as no defrost.
+  Bind it as the Plant's `defrost_sensor`, so Hydronicus does not release the request in the middle of a defrost, which the heat pump would answer by dropping the defrost and stopping its compressor.
 - The **Handover to controller** sensor does not expire.
   It describes the heat pump's own settings, which outlast the bridge: once the bridge has handed over, the wired controller runs the heat pump whether or not the bridge is still there, and the loops must keep taking its heat.
   Expired, it would read as no handover, which Hydronicus would take as control it does not have.

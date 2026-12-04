@@ -124,6 +124,7 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
 ) -> None:
     reference_world(hass)
     hass.states.async_set("binary_sensor.heat_pump_healthy", "on")
+    hass.states.async_set("binary_sensor.heat_pump_defrost", "off")
     entry = await async_import(hass, REFERENCE_PLANT)
     flow = hass.config_entries.flow
     plant_step = {
@@ -139,6 +140,7 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
     assert "towel_dryer" not in offered, "a loop that runs with the source is no heat sink"
     cycling = {
         "health_sensor": "binary_sensor.heat_pump_healthy",
+        "defrost_sensor": "binary_sensor.heat_pump_defrost",
         "start_threshold": 1.5,
         "heat_sink_loops": ["living_area.floor"],
         "hold_after_demand": 14400.0,
@@ -149,6 +151,7 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
     source = entry.runtime_data.plant.source
     assert source is not None
     assert source.health_sensor == "binary_sensor.heat_pump_healthy"
+    assert source.defrost_sensor == "binary_sensor.heat_pump_defrost"
     assert source.start_threshold == 1.5
     assert [str(ref) for ref in source.heat_sink_loops] == ["living_area.floor"]
     assert (source.hold_after_demand, source.heat_sink_overshoot) == (14400.0, 0.5)
@@ -167,11 +170,12 @@ async def test_reconfigure_sets_keeps_and_clears_the_source_cycling_protection(
     assert cleared is not None
     assert (
         cleared.health_sensor,
+        cleared.defrost_sensor,
         cleared.start_threshold,
         cleared.heat_sink_loops,
         cleared.hold_after_demand,
         cleared.heat_sink_overshoot,
-    ) == (None, None, (), None, 1.0)
+    ) == (None, None, None, (), None, 1.0)
 
 
 async def test_reconfigure_adds_a_pump_and_a_plant_loop_and_edits_a_pump(

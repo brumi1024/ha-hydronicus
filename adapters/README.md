@@ -28,6 +28,7 @@ A Plant's source binds these entities; only the request is required.
 | `binary_sensor` | `health_sensor` | On while the adapter reaches the heat pump. |
 | `binary_sensor` | `handover_sensor` | On while the heat pump runs on its own controller. |
 | `binary_sensor` | `running_sensor` | On while the heat pump runs. |
+| `binary_sensor` | `defrost_sensor` | On while the heat pump defrosts, so a release of the request waits for it to end. |
 | `sensor` | `compressor_sensor` | Compressor frequency, for the compressor's starts and cycle length. |
 | `sensor` | `supply.outlet_sensor` | Leaving water temperature, which a staged heating decrease follows. |
 

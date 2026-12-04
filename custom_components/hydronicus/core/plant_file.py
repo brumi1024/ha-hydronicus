@@ -157,6 +157,7 @@ _SOURCE_KEYS: Final = (
     "dhw",
     "inhibit_sensor",
     "compressor_sensor",
+    "defrost_sensor",
 )
 _INHIBIT_DOMAINS: Final = ("binary_sensor", "input_boolean")
 _DHW_KEYS: Final = (
@@ -536,6 +537,7 @@ def _source(value: object, path: str) -> Source:
         dhw=_optional(source, "dhw", path, _dhw),
         inhibit_sensor=_optional(source, "inhibit_sensor", path, _entity, _INHIBIT_DOMAINS),
         compressor_sensor=compressor,
+        defrost_sensor=_contact(source, "defrost_sensor", path),
     )
 
 
@@ -1657,6 +1659,7 @@ def entity_paths(plant: Plant) -> dict[str, str]:
             bind(plant.source.curve_number.entity, "source.weather_curve.curve_number.entity")
         bind(plant.source.inhibit_sensor, "source.inhibit_sensor")
         bind(plant.source.compressor_sensor, "source.compressor_sensor")
+        bind(plant.source.defrost_sensor, "source.defrost_sensor")
         if plant.source.dhw is not None:
             bind(plant.source.dhw.switch, "source.dhw.switch")
             bind(plant.source.dhw.setpoint, "source.dhw.setpoint")
@@ -1889,7 +1892,7 @@ def _export_source(source: Source) -> dict[str, Any]:
     document |= _export_set(source, ("running_sensor", "health_sensor", "handover_sensor"))
     if source.write_interval is not None:
         document["write_interval"] = _export_number(source.write_interval)
-    document |= _export_set(source, ("inhibit_sensor", "compressor_sensor"))
+    document |= _export_set(source, ("inhibit_sensor", "compressor_sensor", "defrost_sensor"))
     if (dhw := source.dhw) is not None:
         exported = _export_set(dhw, ("switch", "setpoint"))
         exported |= _export_changed(

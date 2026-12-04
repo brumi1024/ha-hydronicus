@@ -240,6 +240,7 @@ _SOURCE_FILE_KEYS: Final = (
     "heat_sink_overshoot",
     "health_sensor",
     "handover_sensor",
+    "defrost_sensor",
 )
 
 
@@ -334,6 +335,7 @@ def with_plant(document: Mapping[str, Any], values: Mapping[str, Any]) -> Docume
         _put(source, "heat_sink_overshoot", cycling.get("heat_sink_overshoot"))
         _put(source, "health_sensor", cycling.get("health_sensor"))
         _put(source, "handover_sensor", cycling.get("handover_sensor"))
+        _put(source, "defrost_sensor", cycling.get("defrost_sensor"))
     result["source"] = _source_order({**source, **_unshown(old, owned)})
     return result
 

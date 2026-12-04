@@ -1621,6 +1621,7 @@ def contacts(plant: Plant) -> set[str]:
         found.add(plant.source.health_sensor)
         found.add(plant.source.handover_sensor)
         found.add(plant.source.inhibit_sensor)
+        found.add(plant.source.defrost_sensor)
     found.update(loop.condensation_switch for loop in plant.all_loops)
     found.update(window for zone in plant.zones for window in zone.windows)
     return {entity for entity in found if entity is not None}

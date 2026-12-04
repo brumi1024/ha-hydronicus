@@ -111,7 +111,7 @@ The source is reached only through generic entities, so Hydronicus does not know
   An outlet or compressor reading that is missing or more than 5 minutes old writes the target at once, so the staging never stops, releases, or blocks the source.
   Cooling always uses Hydronicus's target, raised to stay above the dew point, with the heat pump's curve off;
 - optional **DHW** switch and target, owned by Hydronicus, with boosts, a schedule, and a disinfection cycle proven by the tank sensor;
-- optional feedback: running, health, handover, inhibit, and compressor sensors, and a minimum interval between writes.
+- optional feedback: running, health, handover, inhibit, compressor, and defrost sensors, and a minimum interval between writes.
 
 The source keeps a minimum on time from its observed start, may wait for enough loops to call, and may run out its minimum on time into heat sink loops.
 It has no minimum off time: once its request is seen off, it is requested again as soon as a ready loop calls.
@@ -126,6 +126,13 @@ A release that is not carried out yet, with the request still seen on, is withdr
 A cause that goes missing has not cleared: a release decided on evidence, such as a health fault or a select that showed another option, stands while that input is unavailable or unknown, and the request is still asked to turn off until the input reads good again.
 Only a release that came from losing the request switch past its grace is withdrawn while other inputs are still missing, since Hydronicus then decided nothing.
 Once the request is seen off, the next request is a new start: the start threshold applies and the minimum on time counts anew.
+
+A heat pump without a buffer takes a defrost's heat from the loops, and one that loses its request in a defrost drops the defrost and stops its compressor.
+While the source's **defrost** sensor reads on, a release for an ordinary reason waits until it reads off: the end of demand, of the minimum on time or the hold after demand, the heating limit, and a change of the Mode select, to off as well, as for the minimum on time.
+The loops that pass flow then stay open, so the pump overrun and the closing valves wait too.
+A release on evidence does not wait, nor does Control equipment turned off, and invariant 3 still holds: once no loop of the mode is ready with its pump running, the release goes ahead.
+The wait ends 15 minutes after the sensor turned on, three times the longest defrost measured, and the source's reason then says so.
+A defrost sensor that is unavailable or unknown reads as no defrost, so it never starts, stops, or keeps off a source, and never makes the Plant `degraded`.
 
 ## Adapters
 
@@ -143,6 +150,7 @@ The contract an adapter meets is the source binding of the plant file:
 | `number` supply | The water supply target, in °C. |
 | `switch` and `number` DHW | Hot water on or off, and its target. |
 | `binary_sensor` health and handover | Whether the adapter reaches the heat pump, and whether the heat pump runs on its own controller. |
+| `binary_sensor` defrost | Whether the heat pump defrosts, so a release of the request waits for it to end. |
 | `sensor` temperatures and compressor | Supply, return, tank, and compressor frequency, for feedback and diagnostics. |
 
 An adapter should report state at least once a minute, refuse writes it cannot verify, protect the heat pump's memory from excessive writes, and hand control back to the heat pump's own controller when Home Assistant goes quiet.
