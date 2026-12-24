@@ -127,6 +127,8 @@ var state = {
   seq: 0,
   watchdog: null,
   timer: null,
+  announceAt: 0, // where the next discovery config starts in entities()
+  announceTimer: null,
   block: 0,
   ok: false,
   slow: false, // the slow block, H:100 to H:131, was read in this cycle
@@ -696,14 +698,21 @@ function entityConfig(r) {
   return c;
 }
 
-// Each entity is sent as a retained discovery config, one at a time.
-function announce() {
+// Each entity is sent as a retained discovery config, a few per tick: the
+// Shelly's MQTT queue is short and silently drops what overflows it, and a
+// dropped config is an entity Home Assistant never creates.
+var ANNOUNCE_BATCH = 3;
+var ANNOUNCE_GAP_MS = 200;
+
+function announceSome() {
+  state.announceTimer = null;
   var id = Shelly.getDeviceInfo().id;
   var device = { identifiers: [id + '_midea'], name: 'Midea heat pump', manufacturer: 'Midea', sw_version: VERSION };
   var list = entities();
-  var at = 0;
+  var at = state.announceAt;
+  var sent = 0;
   var end, r, c;
-  while (at < list.length) {
+  while (at < list.length && sent < ANNOUNCE_BATCH) {
     end = list.indexOf(';', at);
     if (end < 0) end = list.length;
     r = list.slice(at, end).split('|');
@@ -712,7 +721,17 @@ function announce() {
     c.unique_id = id + '_midea_' + r[1];
     c.device = device;
     MQTT.publish(CONFIG.discoveryPrefix + '/' + r[0] + '/' + id + '_midea/' + r[1] + '/config', JSON.stringify(c), 1, true);
+    sent++;
   }
+  state.announceAt = at;
+  if (at < list.length) state.announceTimer = Timer.set(ANNOUNCE_GAP_MS, false, announceSome);
+}
+
+// Begins again from the first entity; a round already under way restarts at
+// its next tick instead of running twice.
+function announce() {
+  state.announceAt = 0;
+  if (state.announceTimer === null) announceSome();
 }
 
 function onConnect() {

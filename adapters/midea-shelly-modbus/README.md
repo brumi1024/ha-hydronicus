@@ -200,6 +200,7 @@ automation:
 
 Stop the script, replace its code, and start it again.
 The bridge announces every entity again whenever it connects to MQTT and whenever Home Assistant comes online, as retained discovery configs, and Home Assistant applies a changed config to the existing entity, keeping its entity ID and history.
+It sends them three at a time, 200 ms apart, because the Shelly's MQTT queue is short and drops what overflows it, so a round takes a few seconds.
 So restarting the script is the whole upgrade; to announce again without a restart, restart Home Assistant or publish `online` to `homeassistant/status`.
 After the update that added the outdoor temperature to the fresh readings, that sensor's `last_reported`, as a template such as `{{ states.sensor.<outdoor sensor>.last_reported }}` shows it, moves at least every minute.
 The update that replaced the MQTT availability with expiry keeps every unique ID and topic, so the entities and their history stay; right after it, the health and the readings may show unavailable until the bridge publishes them again, within a minute.

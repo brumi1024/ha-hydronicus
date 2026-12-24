@@ -290,6 +290,7 @@ DISCOVERY_HARNESS = r"""
 const fs = require('fs');
 const vm = require('vm');
 const configs = {};
+const timers = [];
 const context = {
   print: () => {},
   JSON, Math, Number, Object,
@@ -308,20 +309,41 @@ const context = {
     },
     isConnected: () => true,
   },
-  Timer: { set: () => 1, clear: () => {} },
+  Timer: { set: (ms, repeat, fn) => { timers.push(fn); return timers.length; }, clear: () => {} },
 };
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context);
+// Start over from a quiet bridge: nothing announced, no tick pending.
+vm.runInContext('state.announceTimer = null', context);
 for (const key of Object.keys(configs)) delete configs[key];
+timers.length = 0;
+// One tick at a time, as the Shelly runs them, counting what each one sends.
+const count = () => Object.keys(configs).length;
 vm.runInContext("onHomeAssistantStatus('homeassistant/status', 'online')", context);
-console.log(JSON.stringify(configs));
+let before = count();
+let largest = before;
+let ticks = 0;
+while (timers.length && ticks++ < 100) {
+  timers.shift()();
+  largest = Math.max(largest, count() - before);
+  before = count();
+}
+console.log(JSON.stringify({ configs, largest }));
 """
 
 
 def announced(tmp_path: Path) -> dict[str, dict[str, Any]]:
     """Every discovery config the bridge announces, by topic."""
-    configs: dict[str, dict[str, Any]] = run_node(tmp_path, DISCOVERY_HARNESS)
+    configs: dict[str, dict[str, Any]] = run_node(tmp_path, DISCOVERY_HARNESS)["configs"]
     return configs
+
+
+def test_the_bridge_announces_a_few_entities_per_tick(tmp_path: Path) -> None:
+    """The Shelly's MQTT queue drops what overflows it, so a burst loses entities."""
+    results = run_node(tmp_path, DISCOVERY_HARNESS)
+
+    assert results["largest"] <= 3
+    assert len(results["configs"]) > 40
 
 
 def test_the_bridge_forces_an_update_of_every_reading_hydronicus_ages(tmp_path: Path) -> None:
