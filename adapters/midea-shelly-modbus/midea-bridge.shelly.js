@@ -83,12 +83,16 @@ var SETTINGS = {
   curve_enabled: { reg: 5, mask: 0x1000, kind: 'bit' },
   t1s: { reg: 2, mask: 0x00ff, kind: 'byte' },
   curve: { reg: 6, mask: 0x00ff, kind: 'byte' },
-  t5s: { reg: 4, mask: 0xffff, kind: 'word' }
+  t5s: { reg: 4, mask: 0xffff, kind: 'word' },
+  // Forced DHW heating, the wired controller's fast DHW: 1 forces it on and 2
+  // off, after the community register lists; the heat pump ends it by itself
+  // once the tank is at its setpoint.
+  fast_dhw: { reg: 7, mask: 0xffff, kind: 'forced' }
 };
 
 // The names a request may use, checked as a list so that a topic such as
 // set/constructor can never match a property every object inherits.
-var NAMES = ['heating', 'mode', 'dhw', 'curve_enabled', 't1s', 'curve', 't5s'];
+var NAMES = ['heating', 'mode', 'dhw', 'curve_enabled', 't1s', 'curve', 't5s', 'fast_dhw'];
 
 // The modes a request may set; auto is left to the wired controller, since
 // Hydronicus sequences every change between heating and cooling itself.
@@ -123,6 +127,8 @@ var state = {
   seq: 0,
   watchdog: null,
   timer: null,
+  announceAt: 0, // where the next discovery config starts in entities()
+  announceTimer: null,
   block: 0,
   ok: false,
   slow: false, // the slow block, H:100 to H:131, was read in this cycle
@@ -159,6 +165,7 @@ function current(name) {
   var s = SETTINGS[name];
   if (s.kind === 'bit') return bit(s.reg, s.mask);
   if (s.kind === 'byte') return lo(s.reg);
+  if (s.kind === 'forced') return raw[s.reg] === undefined ? null : raw[s.reg] === 1;
   return word(s.reg);
 }
 
@@ -193,6 +200,8 @@ function snapshot() {
     t5s: word(4),
     curve_enabled: bit(5, 0x1000),
     curve: lo(6),
+    fast_dhw: current('fast_dhw'),
+    forced_dhw: word(7),
     compressor_hz: word(100),
     operating_mode: word(101),
     activity: activity(),
@@ -354,12 +363,13 @@ function modbus(method, params, done) {
 function encode(s, old, value) {
   if (s.kind === 'bit') return value ? old | s.mask : old & (0xffff ^ s.mask);
   if (s.kind === 'byte') return (old & 0xff00) | (value & 0xff);
+  if (s.kind === 'forced') return value ? 1 : 2;
   return value & 0xffff; // a word or a mode
 }
 
 function parse(name, text) {
   var s = SETTINGS[name];
-  if (s.kind === 'bit') {
+  if (s.kind === 'bit' || s.kind === 'forced') {
     if (text === 'ON') return true;
     if (text === 'OFF') return false;
     return null;
@@ -610,6 +620,7 @@ function entities() {
     'select|mode|Mode|state|m;' +
     'switch|dhw|DHW|state|f;' +
     'switch|curve_enabled|Weather curve|state|f;' +
+    'switch|fast_dhw|Fast DHW|state|f;' +
     'number|t5s|DHW setpoint|state|v|°C|temperature;' +
     'number|t1s|Zone 1 water setpoint|state|v|°C|temperature;' +
     'number|curve|Weather curve number|state|v;' +
@@ -621,6 +632,7 @@ function entities() {
     'sensor|compressor_hz|Compressor frequency|state|v|Hz|frequency|measurement;' +
     'sensor|activity|Activity|state|v||enum;' +
     'sensor|operating_mode|Operating mode code|state|v||||D;' +
+    'sensor|forced_dhw|Forced DHW code|state|v||||D;' +
     'sensor|fault|Fault code|state|v;' +
     'binary_sensor|internal_pump|Internal pump|state|f||running;' +
     'binary_sensor|external_pump|External pump|state|f||running;' +
@@ -686,14 +698,21 @@ function entityConfig(r) {
   return c;
 }
 
-// Each entity is sent as a retained discovery config, one at a time.
-function announce() {
+// Each entity is sent as a retained discovery config, a few per tick: the
+// Shelly's MQTT queue is short and silently drops what overflows it, and a
+// dropped config is an entity Home Assistant never creates.
+var ANNOUNCE_BATCH = 3;
+var ANNOUNCE_GAP_MS = 200;
+
+function announceSome() {
+  state.announceTimer = null;
   var id = Shelly.getDeviceInfo().id;
   var device = { identifiers: [id + '_midea'], name: 'Midea heat pump', manufacturer: 'Midea', sw_version: VERSION };
   var list = entities();
-  var at = 0;
+  var at = state.announceAt;
+  var sent = 0;
   var end, r, c;
-  while (at < list.length) {
+  while (at < list.length && sent < ANNOUNCE_BATCH) {
     end = list.indexOf(';', at);
     if (end < 0) end = list.length;
     r = list.slice(at, end).split('|');
@@ -702,7 +721,17 @@ function announce() {
     c.unique_id = id + '_midea_' + r[1];
     c.device = device;
     MQTT.publish(CONFIG.discoveryPrefix + '/' + r[0] + '/' + id + '_midea/' + r[1] + '/config', JSON.stringify(c), 1, true);
+    sent++;
   }
+  state.announceAt = at;
+  if (at < list.length) state.announceTimer = Timer.set(ANNOUNCE_GAP_MS, false, announceSome);
+}
+
+// Begins again from the first entity; a round already under way restarts at
+// its next tick instead of running twice.
+function announce() {
+  state.announceAt = 0;
+  if (state.announceTimer === null) announceSome();
 }
 
 function onConnect() {

@@ -48,7 +48,7 @@ def test_the_bridge_writes_only_whitelisted_registers_with_single_register_write
     settings = re.search(r"var SETTINGS = \{(.*?)\n\};", source, re.DOTALL)
     assert settings is not None
     registers = {int(reg) for reg in re.findall(r"reg: (\d+)", settings.group(1))}
-    assert registers == {0, 1, 2, 4, 5, 6}
+    assert registers == {0, 1, 2, 4, 5, 6, 7}
 
 
 def test_the_bridge_ships_with_writes_off() -> None:
@@ -290,6 +290,7 @@ DISCOVERY_HARNESS = r"""
 const fs = require('fs');
 const vm = require('vm');
 const configs = {};
+const timers = [];
 const context = {
   print: () => {},
   JSON, Math, Number, Object,
@@ -308,20 +309,41 @@ const context = {
     },
     isConnected: () => true,
   },
-  Timer: { set: () => 1, clear: () => {} },
+  Timer: { set: (ms, repeat, fn) => { timers.push(fn); return timers.length; }, clear: () => {} },
 };
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context);
+// Start over from a quiet bridge: nothing announced, no tick pending.
+vm.runInContext('state.announceTimer = null', context);
 for (const key of Object.keys(configs)) delete configs[key];
+timers.length = 0;
+// One tick at a time, as the Shelly runs them, counting what each one sends.
+const count = () => Object.keys(configs).length;
 vm.runInContext("onHomeAssistantStatus('homeassistant/status', 'online')", context);
-console.log(JSON.stringify(configs));
+let before = count();
+let largest = before;
+let ticks = 0;
+while (timers.length && ticks++ < 100) {
+  timers.shift()();
+  largest = Math.max(largest, count() - before);
+  before = count();
+}
+console.log(JSON.stringify({ configs, largest }));
 """
 
 
 def announced(tmp_path: Path) -> dict[str, dict[str, Any]]:
     """Every discovery config the bridge announces, by topic."""
-    configs: dict[str, dict[str, Any]] = run_node(tmp_path, DISCOVERY_HARNESS)
+    configs: dict[str, dict[str, Any]] = run_node(tmp_path, DISCOVERY_HARNESS)["configs"]
     return configs
+
+
+def test_the_bridge_announces_a_few_entities_per_tick(tmp_path: Path) -> None:
+    """The Shelly's MQTT queue drops what overflows it, so a burst loses entities."""
+    results = run_node(tmp_path, DISCOVERY_HARNESS)
+
+    assert results["largest"] <= 3
+    assert len(results["configs"]) > 40
 
 
 def test_the_bridge_forces_an_update_of_every_reading_hydronicus_ages(tmp_path: Path) -> None:
@@ -664,6 +686,8 @@ def test_the_bridge_publishes_slow_readings_at_most_once_per_republish_period(
     assert set(results["state"]) == {
         "heating",
         "dhw",
+        "fast_dhw",
+        "forced_dhw",
         "mode_set",
         "mode",
         "t1s",
@@ -712,6 +736,60 @@ console.log(JSON.stringify([flags(0), flags(1), flags(2), flags(4), flags(0x2000
         [False, True, False],
         [False, False, True],
     ]
+
+
+FAST_DHW = r"""
+const results = {};
+poll(settings());
+results.resting = JSON.parse(run('JSON.stringify(snapshot())'));
+results.onWrote = request("{ name: 'fast_dhw', value: true }", 0);
+results.onValue = calls[calls.length - 2].params;
+results.on = JSON.parse(run('JSON.stringify(snapshot())'));
+results.repeated = request("{ name: 'fast_dhw', value: true }", 1);
+results.offWrote = request("{ name: 'fast_dhw', value: false }", 1);
+results.offValue = calls[calls.length - 2].params;
+results.off = JSON.parse(run('JSON.stringify(snapshot())'));
+results.invalid = run("parse('fast_dhw', '1')");
+// The heat pump ends a forced run by itself, which is a change at the controller.
+const forced = settings();
+forced[7] = 1;
+poll(forced);
+sent.length = 0;
+poll(settings());
+results.ended = topic('changed').map((m) => JSON.parse(m.message));
+console.log(JSON.stringify(results));
+"""
+
+
+def test_the_bridge_forces_dhw_heating_on_with_1_and_off_with_2(tmp_path: Path) -> None:
+    results = drive(tmp_path, FAST_DHW)
+
+    assert results["resting"]["fast_dhw"] is False
+    assert results["resting"]["forced_dhw"] == 0
+    assert results["onWrote"] is True
+    assert results["onValue"]["addr"] == 7
+    assert results["onValue"]["value"] == 1
+    assert results["on"]["fast_dhw"] is True
+    assert results["repeated"] is False, "a request for what it already shows is not written"
+    assert results["offWrote"] is True
+    assert results["offValue"]["value"] == 2
+    assert results["off"]["fast_dhw"] is False
+    assert results["off"]["forced_dhw"] == 2, "the code is published as the register reads"
+    assert results["invalid"] is None
+    assert results["ended"] == [{"name": "fast_dhw", "from": True, "to": False}]
+
+
+def test_the_bridge_announces_fast_dhw_as_a_switch_and_its_code_as_a_diagnostic(
+    tmp_path: Path,
+) -> None:
+    configs = announced(tmp_path)
+
+    switch = configs["homeassistant/switch/shelly_midea/fast_dhw/config"]["config"]
+    assert switch["command_topic"] == "hydronicus/midea/set/fast_dhw"
+    assert switch["state_topic"] == "hydronicus/midea/state"
+    code = configs["homeassistant/sensor/shelly_midea/forced_dhw/config"]["config"]
+    assert code["entity_category"] == "diagnostic"
+    assert code["expire_after"] == 180
 
 
 def test_the_bridge_announces_every_diagnostic_entity(tmp_path: Path) -> None:
