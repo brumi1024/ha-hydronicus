@@ -99,7 +99,8 @@ None of these entities is meant for a Plant; they are diagnostic entities on the
 | MQTT connects | the bridge | MQTT connects since the script started; each reconnect raises it, a connection that was already up at the start does not count. |
 | Running | H:129 bit 13 | Seen on while the compressor runs; not known what it reads while the compressor rests, so do not bind it as a Plant's `running_sensor`. |
 | Backup heater | H:129 bit 0 or 1 | IBH1 or IBH2. Unconfirmed on older controllers. |
-| Tank heater | H:129 bit 2 | TBH. Unconfirmed on older controllers. |
+| Tank heater | H:129 bit 2 | TBH. On a 2018 controller it comes on with the wired controller's fast DHW. |
+| Forced DHW code | H:7 | The register **Fast DHW** writes, as it reads: 1 forced on, 2 forced off after the community register lists. |
 | Fan speed | H:102 | r/min. |
 | Expansion valve | H:103 | Steps, no unit. |
 | Coil T3 | H:106 | °C. |
@@ -113,7 +114,7 @@ None of these entities is meant for a Plant; they are diagnostic entities on the
 | Last change at the controller | the bridge | A setting that changed without a write of the bridge's. |
 
 The labels come from the community register list for R32 controllers, which is wrong in places for older units.
-On a 2018 controller the registers H:102 to H:122 in the table hold plausible live values, and bit 13 of H:129 follows the compressor, but the heater bits have not yet been seen on, so the backup heater and the tank heater are unconfirmed there.
+On a 2018 controller the registers H:102 to H:122 in the table hold plausible live values, and bit 13 of H:129 follows the compressor, and bit 2 comes on with the wired controller's fast DHW, but the backup heater bits have not yet been seen on, so the backup heater is unconfirmed there.
 
 The bridge's own entities, `started`, `modbus_errors` and `mqtt_connects`, are published to `<base>/bridge` at least once a minute, whether or not Modbus answers, so they stay available while the heat pump does not.
 The heat pump's slow readings are published to `<base>/diag` from a good poll and at most once a minute, even though they move every poll.
@@ -145,8 +146,11 @@ Only these settings, each changing only its own bits:
 | `t1s` | H:2 low byte | 25 to 50 °C while heating, 16 to 22 °C while cooling |
 | `curve` | H:6 low byte | 1 to 9 |
 | `t5s` | H:4 | 40 to 55 °C |
+| `fast_dhw` | H:7, forced DHW heating | `ON` writes 1, `OFF` writes 2 |
 
 Every write reads the register first, is skipped when the value already matches, and is read back 1.5 seconds later.
+**Fast DHW** is the wired controller's fast DHW, which runs the compressor harder and switches the tank heater output until the tank is at its setpoint, and then ends by itself.
+Its values come from the community register lists and are not confirmed on a 2018 controller: the switch reads on only while H:7 reads 1, so check **Forced DHW code** and **Last write** after the first request, and press fast DHW on the wired controller once to see whether **Last change at the controller** reports it.
 A request that passes every check is written at once; the bridge does not pace requests, since Hydronicus already paces its writes to the source with the Plant's `write_interval`.
 Two things protect the heat pump's memory.
 A Midea controller keeps a setting written over Modbus across a power cycle, so it stores it in non-volatile memory with a limited number of write cycles.
